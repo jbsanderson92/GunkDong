@@ -1,0 +1,331 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1090" width="1600" height="1090" font-family="Segoe UI, Inter, -apple-system, Arial, sans-serif">
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#151B23" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="hdrGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#131A24"/>
+      <stop offset="50%" stop-color="#192434"/>
+      <stop offset="100%" stop-color="#131A24"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Solid Background + Blueprint Grid -->
+  <rect x="0" y="0" width="1600" height="1090" rx="14" fill="#0D1117"/>
+  <rect x="4" y="4" width="1592" height="1082" rx="12" fill="url(#grid)" stroke="#30363D" stroke-width="2"/>
+
+  <!-- Top Title Banner -->
+  <rect x="24" y="20" width="1552" height="74" rx="10" fill="url(#hdrGrad)" stroke="#388BFD" stroke-width="1.5"/>
+  <text x="800" y="49" fill="#F0F6FC" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0.6">GUNKDONG&#8482; (GUNK DONGLE) &#8212; DUAL-CAN + 12V HVWU WIRING SCHEMATIC</text>
+  <text x="800" y="76" fill="#8B949E" font-size="13.5" font-weight="500" text-anchor="middle">ESP32-C6  &#8226;  500 kbps P-Bus HS-CAN (VP230)  &#8226;  33.3k / 83.3k I-Bus SW-CAN + 12V HVWU (TH8056KDC)  &#8226;  Switchable 5V Handheld VBUS Feed</text>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 1: J1962 16-PIN OBD-II VEHICLE CONNECTOR (x=32..320)           -->
+  <!-- ===================================================================== -->
+  <rect x="32" y="114" width="288" height="848" rx="10" fill="#121720" stroke="#3FB950" stroke-width="2"/>
+  <rect x="32" y="114" width="288" height="40" rx="10" fill="#18261E"/>
+  <text x="176" y="139" fill="#7EE787" font-size="15" font-weight="700" text-anchor="middle">OBD-II J1962 PLUG (CAR SIDE)</text>
+
+  <!-- Pin 16 (+12V) @ y=185 -->
+  <rect x="48" y="165" width="256" height="40" rx="6" fill="#241417" stroke="#FF7B72" stroke-width="1.4"/>
+  <text x="60" y="183" fill="#FF7B72" font-size="13.5" font-weight="700">Pin 16 &#8212; +12V Battery (+30)</text>
+  <text x="60" y="198" fill="#C9D1D9" font-size="11"> Always-on vehicle battery feed</text>
+  <circle cx="320" cy="185" r="5" fill="#FF7B72"/>
+
+  <!-- Pins 4 + 5 (GND) @ y=270 -->
+  <rect x="48" y="250" width="256" height="40" rx="6" fill="#1B2028" stroke="#8B949E" stroke-width="1.4"/>
+  <text x="60" y="268" fill="#E6EDF3" font-size="13.5" font-weight="700">Pins 4 + 5 &#8212; Vehicle GND</text>
+  <text x="60" y="283" fill="#8B949E" font-size="11"> Bridge Chassis (4) + Signal (5) GND</text>
+  <circle cx="320" cy="270" r="5" fill="#8B949E"/>
+
+  <!-- Pin 6 (P-Bus CANH) @ y=430 -->
+  <rect x="48" y="410" width="256" height="40" rx="6" fill="#10242B" stroke="#39C5CF" stroke-width="1.4"/>
+  <text x="60" y="428" fill="#56D4DD" font-size="13.5" font-weight="700">Pin 6 &#8212; P-Bus CANH</text>
+  <text x="60" y="443" fill="#8B949E" font-size="11"> 500 kbps HS-CAN High (ISO 11898-2)</text>
+  <circle cx="320" cy="430" r="5" fill="#39C5CF"/>
+
+  <!-- Pin 14 (P-Bus CANL) @ y=485 -->
+  <rect x="48" y="465" width="256" height="40" rx="6" fill="#111F33" stroke="#58A6FF" stroke-width="1.4"/>
+  <text x="60" y="483" fill="#79C0FF" font-size="13.5" font-weight="700">Pin 14 &#8212; P-Bus CANL</text>
+  <text x="60" y="498" fill="#8B949E" font-size="11"> 500 kbps HS-CAN Low (ISO 11898-2)</text>
+  <circle cx="320" cy="485" r="5" fill="#58A6FF"/>
+
+  <!-- Pin 1 (I-Bus SW-CAN) @ y=685 -->
+  <rect x="48" y="665" width="256" height="40" rx="6" fill="#12261A" stroke="#3FB950" stroke-width="1.5"/>
+  <text x="60" y="683" fill="#56D364" font-size="13.5" font-weight="700">Pin 1 &#8212; I-Bus SW-CAN</text>
+  <text x="60" y="698" fill="#8B949E" font-size="11"> 33.3k / 83.3k GMW3089 + 12V HVWU</text>
+  <circle cx="320" cy="685" r="5" fill="#3FB950"/>
+
+  <!-- Pins 7 & 8 (Future K-Line) @ y=895 -->
+  <rect x="48" y="875" width="256" height="44" rx="6" fill="#1C1726" stroke="#A371F7" stroke-width="1.3" stroke-dasharray="5,4"/>
+  <text x="60" y="894" fill="#D2A8FF" font-size="13" font-weight="700">Pins 7 &amp; 8 &#8212; K-Line (Optional)</text>
+  <text x="60" y="910" fill="#8B949E" font-size="11"> Future ISO 9141 / KWP (unpopulated)</text>
+  <circle cx="320" cy="895" r="5" fill="#A371F7"/>
+
+  <!-- Note inside OBD column showing clean CAN-only voltage telemetry -->
+  <rect x="48" y="545" width="256" height="78" rx="6" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <text x="176" y="567" fill="#E6EDF3" font-size="12" font-weight="700" text-anchor="middle">NO ANALOG VBAT ADC DIVIDER</text>
+  <text x="176" y="586" fill="#8B949E" font-size="11" text-anchor="middle">GPIO0 voltage divider is NOT used.</text>
+  <text x="176" y="603" fill="#8B949E" font-size="11" text-anchor="middle">Vehicle voltage is read digitally via</text>
+  <text x="176" y="618" fill="#8B949E" font-size="11" text-anchor="middle">CAN (I-Bus 0x060 / ECM Mode 01 $42).</text>
+
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 3: ESP32-C6 USB-C MODULE (x=1160..1568)                        -->
+  <!-- ===================================================================== -->
+  <rect x="1160" y="114" width="408" height="848" rx="10" fill="#121720" stroke="#58A6FF" stroke-width="2"/>
+  <rect x="1160" y="114" width="408" height="40" rx="10" fill="#14233A"/>
+  <text x="1364" y="139" fill="#79C0FF" font-size="15.5" font-weight="700" text-anchor="middle">ESP32-C6 DEV BOARD (NATIVE USB-C)</text>
+
+  <!-- USB-C Port Badge -->
+  <rect x="1428" y="164" width="124" height="58" rx="8" fill="#1C2430" stroke="#79C0FF" stroke-width="1.5"/>
+  <text x="1490" y="186" fill="#F0F6FC" font-size="12.5" font-weight="700" text-anchor="middle">USB-C PORT</text>
+  <text x="1490" y="203" fill="#8B949E" font-size="10.5" text-anchor="middle">To GunkDiag</text>
+  <text x="1490" y="216" fill="#8B949E" font-size="10.5" text-anchor="middle">or Windows PC</text>
+
+  <!-- ESP32-C6 Left-Edge Pin Terminals -->
+  <!-- 5V VBUS @ y=185 -->
+  <circle cx="1160" cy="185" r="5" fill="#FFA657"/>
+  <rect x="1176" y="168" width="236" height="34" rx="5" fill="#291D12" stroke="#FFA657" stroke-width="1.3"/>
+  <text x="1188" y="190" fill="#FFA657" font-size="13" font-weight="700">5V (Top-Right VBUS Pin)</text>
+
+  <!-- GND @ y=270 -->
+  <circle cx="1160" cy="270" r="5" fill="#8B949E"/>
+  <rect x="1176" y="253" width="236" height="34" rx="5" fill="#1B2028" stroke="#8B949E" stroke-width="1.3"/>
+  <text x="1188" y="275" fill="#E6EDF3" font-size="13" font-weight="700">GND (Common Ground)</text>
+
+  <!-- 3V3 @ y=365 -->
+  <circle cx="1160" cy="365" r="5" fill="#F778BA"/>
+  <rect x="1176" y="348" width="236" height="34" rx="5" fill="#281622" stroke="#F778BA" stroke-width="1.3"/>
+  <text x="1188" y="370" fill="#FF9BCE" font-size="13" font-weight="700">3V3 (Regulated 3.3V Out)</text>
+
+  <!-- GPIO20 (TWAI0 TX) @ y=440 -->
+  <circle cx="1160" cy="440" r="5" fill="#39C5CF"/>
+  <rect x="1176" y="423" width="265" height="34" rx="5" fill="#10242B" stroke="#39C5CF" stroke-width="1.3"/>
+  <text x="1188" y="445" fill="#56D4DD" font-size="13" font-weight="700">GPIO20 &#8212; TWAI0 TX (P-Bus)</text>
+
+  <!-- GPIO19 (TWAI0 RX) @ y=490 -->
+  <circle cx="1160" cy="490" r="5" fill="#58A6FF"/>
+  <rect x="1176" y="473" width="265" height="34" rx="5" fill="#111F33" stroke="#58A6FF" stroke-width="1.3"/>
+  <text x="1188" y="495" fill="#79C0FF" font-size="13" font-weight="700">GPIO19 &#8212; TWAI0 RX (P-Bus)</text>
+
+  <!-- Onboard GPIO8 WS2812 RGB Status LED @ y=555 -->
+  <rect x="1176" y="532" width="374" height="48" rx="6" fill="#18202C" stroke="#D29922" stroke-width="1.3"/>
+  <circle cx="1200" cy="556" r="9" fill="#388BFD" stroke="#F0F6FC" stroke-width="1.2"/>
+  <circle cx="1222" cy="556" r="9" fill="#3FB950" stroke="#F0F6FC" stroke-width="1.2"/>
+  <circle cx="1244" cy="556" r="9" fill="#D29922" stroke="#F0F6FC" stroke-width="1.2"/>
+  <text x="1266" y="552" fill="#F0F6FC" font-size="13" font-weight="700">GPIO8 &#8212; Onboard WS2812 RGB LED</text>
+  <text x="1266" y="569" fill="#8B949E" font-size="11">Blue = Idle   |   Green = CAN Link   |   Amber = 12V HVWU</text>
+
+  <!-- GPIO18 (TWAI1 TX) @ y=635 -->
+  <circle cx="1160" cy="635" r="5" fill="#3FB950"/>
+  <rect x="1176" y="618" width="265" height="34" rx="5" fill="#12261A" stroke="#3FB950" stroke-width="1.3"/>
+  <text x="1188" y="640" fill="#56D364" font-size="13" font-weight="700">GPIO18 &#8212; TWAI1 TX (I-Bus)</text>
+
+  <!-- GPIO14 (TWAI1 RX) @ y=690 -->
+  <circle cx="1160" cy="690" r="5" fill="#3FB950"/>
+  <rect x="1176" y="673" width="265" height="34" rx="5" fill="#12261A" stroke="#3FB950" stroke-width="1.3"/>
+  <text x="1188" y="695" fill="#56D364" font-size="13" font-weight="700">GPIO14 &#8212; TWAI1 RX (I-Bus)</text>
+
+  <!-- GPIO2 (MODE0) @ y=745 -->
+  <circle cx="1160" cy="745" r="5" fill="#E3B341"/>
+  <rect x="1176" y="728" width="265" height="34" rx="5" fill="#272112" stroke="#E3B341" stroke-width="1.3"/>
+  <text x="1188" y="750" fill="#F2CC60" font-size="13" font-weight="700">GPIO2 &#8212; SW-CAN M0 (MODE0)</text>
+
+  <!-- GPIO3 (MODE1) @ y=795 -->
+  <circle cx="1160" cy="795" r="5" fill="#E3B341"/>
+  <rect x="1176" y="778" width="265" height="34" rx="5" fill="#272112" stroke="#E3B341" stroke-width="1.3"/>
+  <text x="1188" y="800" fill="#F2CC60" font-size="13" font-weight="700">GPIO3 &#8212; SW-CAN M1 (MODE1)</text>
+
+  <!-- GPIO16 & GPIO17 (Reserved K-Line) @ y=880, 922 -->
+  <circle cx="1160" cy="880" r="5" fill="#A371F7"/>
+  <rect x="1176" y="864" width="290" height="30" rx="5" fill="#1C1726" stroke="#A371F7" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="1188" y="884" fill="#D2A8FF" font-size="12.5" font-weight="700">GPIO16 &#8212; K-Line UART TX (Future)</text>
+
+  <circle cx="1160" cy="922" r="5" fill="#A371F7"/>
+  <rect x="1176" y="906" width="290" height="30" rx="5" fill="#1C1726" stroke="#A371F7" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="1188" y="926" fill="#D2A8FF" font-size="12.5" font-weight="700">GPIO17 &#8212; K-Line UART RX (Future)</text>
+
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 2 BLOCK A: +12V DIODE, 5V BUCK & HANDHELD/PC SWITCH (y=114..312)-->
+  <!-- ===================================================================== -->
+  <rect x="430" y="114" width="620" height="196" rx="10" fill="#151B24" stroke="#FFA657" stroke-width="1.8"/>
+  <rect x="430" y="114" width="620" height="32" rx="10" fill="#2A1E13"/>
+  <text x="740" y="135" fill="#FFA657" font-size="14" font-weight="700" text-anchor="middle">POWER SUPPLY &amp; HANDHELD / PC 5V VBUS ISOLATION SWITCH</text>
+
+  <!-- Diode D1 -->
+  <rect x="454" y="164" width="128" height="42" rx="6" fill="#241417" stroke="#FF7B72" stroke-width="1.4"/>
+  <text x="518" y="182" fill="#FF7B72" font-size="12.5" font-weight="700" text-anchor="middle">Diode D1 (&#9654;|)</text>
+  <text x="518" y="198" fill="#C9D1D9" font-size="10.5" text-anchor="middle">SS14 / 1N5819 / 1N4007</text>
+
+  <!-- 12V to 5V Buck Converter -->
+  <rect x="632" y="158" width="184" height="78" rx="7" fill="#1E2530" stroke="#FFA657" stroke-width="1.5"/>
+  <text x="724" y="181" fill="#F0F6FC" font-size="13" font-weight="700" text-anchor="middle">12V &#8594; 5V Buck</text>
+  <text x="724" y="198" fill="#FFA657" font-size="11.5" font-weight="600" text-anchor="middle">Regulator (&#8805; 1.5 A)</text>
+  <text x="644" y="224" fill="#8B949E" font-size="10.5">IN+          GND          OUT 5V</text>
+
+  <!-- SPDT Switch HANDHELD / PC -->
+  <rect x="846" y="154" width="184" height="106" rx="7" fill="#1E2530" stroke="#FFA657" stroke-width="1.5"/>
+  <text x="938" y="174" fill="#FFA657" font-size="12.5" font-weight="700" text-anchor="middle">SPDT VBUS SWITCH</text>
+  <text x="860" y="194" fill="#7EE787" font-size="11.5" font-weight="700">&#8226; HANDHELD: 5V &#8594; C6 5V</text>
+  <text x="868" y="210" fill="#8B949E" font-size="10.5">(Powers GunkDiag via OBD)</text>
+  <text x="860" y="230" fill="#FF7B72" font-size="11.5" font-weight="700">&#8226; PC MODE: OPEN (NC)</text>
+  <text x="868" y="246" fill="#8B949E" font-size="10.5">(No 5V clash w/ PC USB!)</text>
+
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 2 BLOCK B: VP230 (SN65HVD230) P-BUS 500k HS-CAN (y=340..540)   -->
+  <!-- ===================================================================== -->
+  <rect x="490" y="340" width="520" height="200" rx="10" fill="#141C24" stroke="#39C5CF" stroke-width="1.8"/>
+  <rect x="490" y="340" width="520" height="34" rx="10" fill="#102932"/>
+  <text x="750" y="362" fill="#56D4DD" font-size="14.5" font-weight="700" text-anchor="middle">VP230 (SN65HVD230) &#8212; P-BUS 500 kbps HS-CAN</text>
+
+  <!-- 120 Ohm Removal Callout Badge -->
+  <rect x="524" y="382" width="452" height="26" rx="5" fill="#341418" stroke="#FF7B72" stroke-width="1.3"/>
+  <text x="750" y="399" fill="#FFA198" font-size="12" font-weight="700" text-anchor="middle">&#9888; REMOVE / DESOLDER ONBOARD 120 &#937; TERMINATION RESISTOR!</text>
+
+  <!-- VP230 Pin Labels -->
+  <text x="506" y="434" fill="#56D4DD" font-size="12.5" font-weight="700">CANH (Pin 7)</text>
+  <text x="506" y="489" fill="#79C0FF" font-size="12.5" font-weight="700">CANL (Pin 6)</text>
+  <text x="506" y="525" fill="#8B949E" font-size="12" font-weight="600">GND (Pin 2) &amp; Rs (Pin 8 &#8594; GND)</text>
+
+  <text x="994" y="418" fill="#FF9BCE" font-size="12" font-weight="700" text-anchor="end">3V3 / VCC (Pin 3)</text>
+  <text x="994" y="444" fill="#56D4DD" font-size="12.5" font-weight="700" text-anchor="end">CTX / TXD (Pin 1)</text>
+  <text x="994" y="494" fill="#79C0FF" font-size="12.5" font-weight="700" text-anchor="end">CRX / RXD (Pin 4)</text>
+
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 2 BLOCK C: TH8056KDC SOIC-8 SW-CAN + 12V HVWU (y=572..836)     -->
+  <!-- ===================================================================== -->
+  <rect x="490" y="572" width="520" height="264" rx="10" fill="#141E19" stroke="#3FB950" stroke-width="1.8"/>
+  <rect x="490" y="572" width="520" height="34" rx="10" fill="#152B1E"/>
+  <text x="750" y="594" fill="#56D364" font-size="14.5" font-weight="700" text-anchor="middle">TH8056KDC (SOIC-8) &#8212; I-BUS SW-CAN &amp; 12V HVWU</text>
+
+  <!-- Left pins of TH8056 -->
+  <text x="506" y="689" fill="#56D364" font-size="12.5" font-weight="700">Pin 6 &#8212; CANH (SW-CAN Bus)</text>
+  <text x="506" y="739" fill="#7EE787" font-size="12.5" font-weight="700">Pin 5 &#8212; LOAD (6.49 k&#937; to Pin 6)</text>
+  <text x="506" y="784" fill="#FF7B72" font-size="12.5" font-weight="700">Pin 7 &#8212; VBAT (+12V via Diode D1)</text>
+  <text x="506" y="819" fill="#8B949E" font-size="12" font-weight="600">Pin 8 &#8212; GND (+ 0.1 &#181;F to Pin 7)</text>
+
+  <!-- Right pins of TH8056 -->
+  <text x="994" y="639" fill="#56D364" font-size="12.5" font-weight="700" text-anchor="end">Pin 1 &#8212; TxD</text>
+  <text x="994" y="694" fill="#56D364" font-size="12.5" font-weight="700" text-anchor="end">Pin 4 &#8212; RXD (Open-Drain)</text>
+  <text x="994" y="749" fill="#F2CC60" font-size="12.5" font-weight="700" text-anchor="end">Pin 2 &#8212; MODE0</text>
+  <text x="994" y="799" fill="#F2CC60" font-size="12.5" font-weight="700" text-anchor="end">Pin 3 &#8212; MODE1</text>
+
+  <!-- External 6.49 kOhm Resistor between Pin 6 (y=685) and Pin 5 (y=735) at x=418 -->
+  <rect x="378" y="697" width="84" height="26" rx="4" fill="#1F2922" stroke="#56D364" stroke-width="1.5"/>
+  <text x="420" y="714" fill="#7EE787" font-size="11.5" font-weight="700" text-anchor="middle">6.49 k&#937; 1%</text>
+
+  <!-- External 10 kOhm Pull-Up Resistor from Pin 4 RXD (y=690) to 3V3 rail at x=1075 -->
+  <rect x="1038" y="648" width="76" height="24" rx="4" fill="#281622" stroke="#F778BA" stroke-width="1.4"/>
+  <text x="1076" y="664" fill="#FF9BCE" font-size="11.5" font-weight="700" text-anchor="middle">10 k&#937; &#8594; 3V3</text>
+
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 2 BLOCK D: OPTIONAL FUTURE L9637D K-LINE (y=856..952)          -->
+  <!-- ===================================================================== -->
+  <rect x="490" y="856" width="520" height="96" rx="10" fill="#171421" stroke="#A371F7" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="750" y="879" fill="#D2A8FF" font-size="13.5" font-weight="700" text-anchor="middle">RESERVED K-LINE TRANSCEIVER (L9637D &#8212; OPTIONAL FUTURE)</text>
+  <text x="506" y="902" fill="#D2A8FF" font-size="12" font-weight="600">K-Line Bus (Pins 7 &amp; 8)</text>
+  <text x="506" y="932" fill="#8B949E" font-size="11">Leave unpopulated for CAN-only Saab 9-3 NG (9440)</text>
+  <text x="994" y="885" fill="#D2A8FF" font-size="12" font-weight="600" text-anchor="end">TXD &#8592; GPIO16</text>
+  <text x="994" y="926" fill="#D2A8FF" font-size="12" font-weight="600" text-anchor="end">RXD &#8594; GPIO17</text>
+
+
+  <!-- ===================================================================== -->
+  <!-- ORTHOGONAL WIRING NETS (ZERO TEXT CROSSINGS)                          -->
+  <!-- ===================================================================== -->
+
+  <!-- 1. +12V Net: OBD Pin 16 (320,185) -> Diode D1 -> Node (604,185) -> Buck IN+ & TH8056 Pin 7 (y=780) -->
+  <line x1="320" y1="185" x2="454" y2="185" stroke="#FF7B72" stroke-width="2.6"/>
+  <line x1="582" y1="185" x2="632" y2="185" stroke="#FF7B72" stroke-width="2.6"/>
+  <circle cx="604" cy="185" r="4.5" fill="#FF7B72"/>
+  <!-- Protected +12V drop via x=604 -> y=324 -> x=356 -> y=780 -> TH8056 Pin 7 (490,780) -->
+  <polyline points="604,185 604,324 356,324 356,780 490,780" fill="none" stroke="#FF7B72" stroke-width="2.4"/>
+  <circle cx="490" cy="780" r="4.5" fill="#FF7B72"/>
+
+  <!-- 2. +5V Buck -> SPDT Switch -> ESP32-C6 5V (1160,185) -->
+  <line x1="816" y1="185" x2="846" y2="185" stroke="#FFA657" stroke-width="2.6"/>
+  <line x1="1030" y1="185" x2="1160" y2="185" stroke="#FFA657" stroke-width="2.6"/>
+
+  <!-- 3. Common Ground Bus (x=338 spine on left + x=1132 spine on right, tied across y=270) -->
+  <line x1="320" y1="270" x2="1160" y2="270" stroke="#8B949E" stroke-width="2.4"/>
+  <!-- Buck GND tap (724,236 -> 724,270) -->
+  <line x1="724" y1="236" x2="724" y2="270" stroke="#8B949E" stroke-width="2"/>
+  <circle cx="724" cy="270" r="4" fill="#8B949E"/>
+  <!-- Left GND spine x=338 down to VP230 GND (y=521) and TH8056 Pin 8 GND (y=815) -->
+  <circle cx="338" cy="270" r="4" fill="#8B949E"/>
+  <polyline points="338,270 338,815 490,815" fill="none" stroke="#8B949E" stroke-width="2.2"/>
+  <line x1="338" y1="521" x2="490" y2="521" stroke="#8B949E" stroke-width="2.2"/>
+  <circle cx="338" cy="521" r="4" fill="#8B949E"/>
+  <circle cx="490" cy="521" r="4" fill="#8B949E"/>
+  <circle cx="490" cy="815" r="4" fill="#8B949E"/>
+
+  <!-- 4. +3.3V Logic Rail: ESP32-C6 3V3 (1160,365) -> x=1122 -> VP230 VCC (1010,414) & 10k Pull-up top (1076,648) -->
+  <line x1="1160" y1="365" x2="1122" y2="365" stroke="#F778BA" stroke-width="2.3"/>
+  <polyline points="1122,365 1122,414 1010,414" fill="none" stroke="#F778BA" stroke-width="2.3"/>
+  <circle cx="1122" cy="414" r="4" fill="#F778BA"/>
+  <circle cx="1010" cy="414" r="4" fill="#F778BA"/>
+  <polyline points="1122,414 1122,608 1076,608 1076,648" fill="none" stroke="#F778BA" stroke-width="2.1"/>
+
+  <!-- 5. P-Bus 500k HS-CAN Vehicle Wires: OBD Pin 6 (y=430) & Pin 14 (y=485) -> VP230 -->
+  <line x1="320" y1="430" x2="490" y2="430" stroke="#39C5CF" stroke-width="2.8"/>
+  <circle cx="490" cy="430" r="4.5" fill="#39C5CF"/>
+  <line x1="320" y1="485" x2="490" y2="485" stroke="#58A6FF" stroke-width="2.8"/>
+  <circle cx="490" cy="485" r="4.5" fill="#58A6FF"/>
+
+  <!-- 6. P-Bus Logic Wires: VP230 CTX/CRX <-> ESP32-C6 GPIO20 (y=440) & GPIO19 (y=490) -->
+  <line x1="1010" y1="440" x2="1160" y2="440" stroke="#39C5CF" stroke-width="2.6"/>
+  <circle cx="1010" cy="440" r="4.5" fill="#39C5CF"/>
+  <line x1="1010" y1="490" x2="1160" y2="490" stroke="#58A6FF" stroke-width="2.6"/>
+  <circle cx="1010" cy="490" r="4.5" fill="#58A6FF"/>
+
+  <!-- 7. I-Bus SW-CAN Vehicle Wire: OBD Pin 1 (320,685) -> TH8056 Pin 6 (490,685) + 6.49k to Pin 5 (490,735) -->
+  <line x1="320" y1="685" x2="490" y2="685" stroke="#3FB950" stroke-width="3"/>
+  <circle cx="490" cy="685" r="4.5" fill="#3FB950"/>
+  <!-- 6.49k load tap from (420,685) through resistor box (y=697..723) to (420,735) -> Pin 5 (490,735) -->
+  <circle cx="420" cy="685" r="4.5" fill="#3FB950"/>
+  <line x1="420" y1="685" x2="420" y2="697" stroke="#3FB950" stroke-width="2.4"/>
+  <polyline points="420,723 420,735 490,735" fill="none" stroke="#7EE787" stroke-width="2.4"/>
+  <circle cx="490" cy="735" r="4.5" fill="#7EE787"/>
+
+  <!-- 8. I-Bus Logic & Mode Wires: TH8056 <-> ESP32-C6 GPIO18 (635), GPIO14 (690 + 10k PU), GPIO2 (745), GPIO3 (795) -->
+  <line x1="1010" y1="635" x2="1160" y2="635" stroke="#3FB950" stroke-width="2.6"/>
+  <circle cx="1010" cy="635" r="4.5" fill="#3FB950"/>
+
+  <line x1="1010" y1="690" x2="1160" y2="690" stroke="#3FB950" stroke-width="2.6"/>
+  <circle cx="1010" cy="690" r="4.5" fill="#3FB950"/>
+  <!-- 10k pull-up bottom leg onto RXD line at (1076,690) -->
+  <line x1="1076" y1="672" x2="1076" y2="690" stroke="#F778BA" stroke-width="2.2"/>
+  <circle cx="1076" cy="690" r="4.5" fill="#F778BA"/>
+
+  <line x1="1010" y1="745" x2="1160" y2="745" stroke="#E3B341" stroke-width="2.5"/>
+  <circle cx="1010" cy="745" r="4.5" fill="#E3B341"/>
+
+  <line x1="1010" y1="795" x2="1160" y2="795" stroke="#E3B341" stroke-width="2.5"/>
+  <circle cx="1010" cy="795" r="4.5" fill="#E3B341"/>
+
+  <!-- 9. Reserved Future K-Line Dashed Wires -->
+  <line x1="320" y1="895" x2="490" y2="895" stroke="#A371F7" stroke-width="2" stroke-dasharray="6,4"/>
+  <line x1="1010" y1="880" x2="1160" y2="880" stroke="#A371F7" stroke-width="2" stroke-dasharray="6,4"/>
+  <line x1="1010" y1="922" x2="1160" y2="922" stroke="#A371F7" stroke-width="2" stroke-dasharray="6,4"/>
+
+
+  <!-- ===================================================================== -->
+  <!-- BOTTOM LEGEND & TH8056 MODE TRUTH TABLE BAR (y=978..1068)             -->
+  <!-- ===================================================================== -->
+  <rect x="32" y="976" width="1536" height="92" rx="9" fill="#121720" stroke="#30363D" stroke-width="1.5"/>
+
+  <text x="52" y="1000" fill="#F0F6FC" font-size="13" font-weight="700">TH8056KDC MODE TRUTH TABLE (GPIO2 = M0, GPIO3 = M1):</text>
+  <text x="52" y="1022" fill="#8B949E" font-size="12" font-family="Consolas, monospace">M0=0, M1=0 &#8594; Sleep / Bus Off          |  M0=1, M1=0 &#8594; 12V High-Voltage Wake-Up (HVWU, 0x100)</text>
+  <text x="52" y="1042" fill="#8B949E" font-size="12" font-family="Consolas, monospace">M0=0, M1=1 &#8594; 83.333 kbps High-Speed   |  M0=1, M1=1 &#8594; 33.333 kbps Normal SW-CAN I-Bus</text>
+
+  <line x1="835" y1="988" x2="835" y2="1056" stroke="#30363D" stroke-width="1.5"/>
+
+  <text x="858" y="1000" fill="#F0F6FC" font-size="13" font-weight="700">CRITICAL DIY BUILD CHECKS:</text>
+  <text x="858" y="1021" fill="#FFA198" font-size="12">&#8226; Desolder the 120 &#937; resistor on VP230 (car P-Bus is already 60 &#937; terminated).</text>
+  <text x="858" y="1040" fill="#7EE787" font-size="12">&#8226; Fit 6.49 k&#937; (Pin 6&#8596;Pin 5) &amp; 10 k&#937; pull-up to 3V3 (Pin 4 RXD) on TH8056KDC.</text>
+  <text x="858" y="1059" fill="#FFA657" font-size="12">&#8226; Flip VBUS switch to PC before plugging USB-C into a laptop/desktop computer.</text>
+</svg>
