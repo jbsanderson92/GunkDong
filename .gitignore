@@ -1,0 +1,22 @@
+# Private extensions, build outputs, OEM containers, and user-generated security vaults
+private_ext/
+dist_private/
+tools_private/
+build/
+.pio/
+*.bin
+*.BIN
+!releases/*.bin
+*.gbf
+*.GBF
+*.ssa
+*.SSA
+*.utl
+*.UTL
+*.wisz
+*.WISZ
+*148.bin
+tech2.bin
+sec_vault.bin
+.DS_Store
+Thumbs.db
