@@ -1,0 +1,71 @@
+/*
+ * GunkDong(TM) v1.0 - Dual On-Chip Hardware TWAI (CAN) + SW-CAN + VBAT Driver
+ * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
+ * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+ *
+ * Simultaneously drives BOTH ESP32-C6 hardware CAN controllers via ESP-IDF 5.5
+ * on-chip TWAI node API (arduino-esp32 v3.3.0+):
+ *   - Bus 0 (TWAI0): 500 kbps HS-CAN P-Bus (GPIO20 TX / GPIO19 RX)
+ *   - Bus 1 (TWAI1): 33.333 / 83.333 kbps SW-CAN I-Bus (GPIO18 TX / GPIO14 RX)
+ */
+#pragma once
+
+#include <Arduino.h>
+#include <stdint.h>
+
+#if __has_include("esp_twai_onchip.h")
+  #include "esp_twai.h"
+  #include "esp_twai_onchip.h"
+#else
+  #error "Update esp32 core by Espressif to v3.3.0+ in Arduino Boards Manager"
+#endif
+
+static constexpr uint8_t CAN_BUS_PBUS  = 0; // TWAI0 (500k HS-CAN, OBD Pins 6 & 14)
+static constexpr uint8_t CAN_BUS_IBUS  = 1; // TWAI1 (33.3k / 83.3k SW-CAN, OBD Pin 1)
+static constexpr uint8_t CAN_BUS_COUNT = 2;
+
+// TH8056KDC / NCV7356 SW-CAN Mode Truth Table:
+//   M0 = GPIO2 (PIN_SWCAN_M0), M1 = GPIO3 (PIN_SWCAN_M1)
+//   (0, 0) = Sleep
+//   (1, 0) = 83.333 kbps High-Speed
+//   (0, 1) = 12V High-Voltage Wake-Up (HVWU)
+//   (1, 1) = 33.333 kbps Normal
+enum SwcanMode : uint8_t {
+  SWCAN_MODE_SLEEP      = 0, // M0=0, M1=0
+  SWCAN_MODE_HS_83K     = 1, // M0=1, M1=0
+  SWCAN_MODE_HVWU_12V   = 2, // M0=0, M1=1
+  SWCAN_MODE_NORMAL_33K = 3, // M0=1, M1=1
+};
+
+struct GunkCanMsg {
+  uint8_t  bus;          // 0 = TWAI0 (P-Bus), 1 = TWAI1 (I-Bus)
+  bool     extd;         // true = 29-bit ID, false = 11-bit ID
+  bool     rtr;          // true = Remote Transmission Request
+  uint8_t  dlc;          // 0..8
+  uint32_t id;           // 11-bit or 29-bit arbitration ID
+  uint32_t timestamp_us; // Microsecond timestamp from esp_timer_get_time()
+  uint8_t  data[8];
+};
+
+bool gunkdong_twai_init();
+bool gunkdong_twai_reconfig(uint8_t bus, uint32_t bitrate, bool listen_only, bool enabled = true);
+bool gunkdong_twai_set_filter(uint8_t bus, uint32_t id, uint32_t mask, bool is_ext);
+
+bool gunkdong_twai_tx(uint8_t bus, uint32_t id, bool extd, bool rtr,
+                      const uint8_t *data, uint8_t dlc, int timeout_ms = 25);
+bool gunkdong_twai_rx_pop(GunkCanMsg &out_msg);
+void gunkdong_twai_rx_clear(uint8_t bus = 0xFF);
+void gunkdong_twai_service();
+
+bool     gunkdong_twai_is_enabled(uint8_t bus);
+bool     gunkdong_twai_is_listen_only(uint8_t bus);
+uint32_t gunkdong_twai_get_bitrate(uint8_t bus);
+uint8_t  gunkdong_twai_get_error_flags(uint8_t bus);
+
+void      gunkdong_swcan_set_mode(SwcanMode mode, bool auto_reconfig_bitrate = true);
+SwcanMode gunkdong_swcan_get_mode();
+bool      gunkdong_swcan_hvwu_pulse(uint32_t wake_id = 0x100,
+                                    uint16_t pulse_ms = 5,
+                                    uint16_t settle_ms = 150);
+
+uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated = nullptr);

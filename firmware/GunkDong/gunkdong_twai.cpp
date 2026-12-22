@@ -1,0 +1,529 @@
+/*
+ * GunkDong(TM) v1.0 - Dual On-Chip Hardware TWAI (CAN) + SW-CAN + VBAT Driver
+ * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
+ * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+ */
+#include "gunkdong_twai.h"
+#include "gunkdong_pins.h"
+#include "gunkdong_led.h"
+#include "esp_timer.h"
+#include <string.h>
+
+namespace {
+
+static constexpr uint16_t RX_RING_SIZE  = 512; // Lock-free SPSC ISR -> Main RX ring
+static constexpr uint8_t  TX_POOL_SLOTS = 48;  // Persistent TX frame descriptors per bus
+static constexpr uint32_t TX_QUEUE_DEPTH = 32;
+
+struct TxFrameSlot {
+  twai_frame_t      frame;
+  uint8_t           data[8];
+  volatile bool     in_use;
+  volatile uint32_t queued_ms;
+};
+
+struct BusContext {
+  uint8_t            bus_idx;
+  int                tx_pin;
+  int                rx_pin;
+  twai_node_handle_t handle;
+  uint32_t           bitrate;
+  bool               enabled;
+  bool               listen_only;
+  bool               has_filter;
+  bool               filter_ext;
+  uint32_t           filter_id;
+  uint32_t           filter_mask;
+  volatile bool      bus_off_latched;
+  volatile bool      err_pulse_pending;
+  volatile bool      rx_pulse_pending;
+  uint8_t            tx_alloc_cursor;
+  TxFrameSlot        tx_slots[TX_POOL_SLOTS];
+};
+
+BusContext s_bus[CAN_BUS_COUNT];
+SwcanMode  s_swcan_mode = SWCAN_MODE_NORMAL_33K;
+
+GunkCanMsg        s_rx_ring[RX_RING_SIZE];
+volatile uint16_t s_rx_head = 0;
+volatile uint16_t s_rx_tail = 0;
+volatile bool     s_rx_overflow = false;
+
+volatile uint16_t s_can_snoop_vbat_mv = 0;
+volatile uint32_t s_can_snoop_ms      = 0;
+
+inline void rx_ring_push_isr(const GunkCanMsg &m) {
+  const uint16_t head = s_rx_head;
+  const uint16_t next = (uint16_t)((head + 1U) % RX_RING_SIZE);
+  if (next == s_rx_tail) {
+    s_rx_overflow = true;
+    return;
+  }
+  s_rx_ring[head] = m;
+  s_rx_head = next;
+}
+
+bool on_twai_tx_done_isr(twai_node_handle_t handle,
+                         const twai_tx_done_event_data_t *edata,
+                         void *user_ctx) {
+  (void)handle;
+  BusContext *ctx = static_cast<BusContext *>(user_ctx);
+  if (ctx != nullptr && edata != nullptr && edata->done_tx_frame != nullptr) {
+    for (uint8_t i = 0; i < TX_POOL_SLOTS; ++i) {
+      if (&ctx->tx_slots[i].frame == edata->done_tx_frame) {
+        ctx->tx_slots[i].in_use = false;
+        break;
+      }
+    }
+    if (!edata->is_tx_success) {
+      ctx->err_pulse_pending = true;
+    }
+  }
+  return false;
+}
+
+bool on_twai_rx_done_isr(twai_node_handle_t handle,
+                         const twai_rx_done_event_data_t *edata,
+                         void *user_ctx) {
+  (void)edata;
+  BusContext *ctx = static_cast<BusContext *>(user_ctx);
+  uint8_t raw_buf[8] = {0};
+  twai_frame_t rx_frame;
+  memset(&rx_frame, 0, sizeof(rx_frame));
+  rx_frame.buffer = raw_buf;
+  rx_frame.buffer_len = sizeof(raw_buf);
+
+  while (twai_node_receive_from_isr(handle, &rx_frame) == ESP_OK) {
+    GunkCanMsg msg;
+    msg.bus = (ctx != nullptr) ? ctx->bus_idx : 0;
+    msg.extd = (rx_frame.header.ide != 0);
+    msg.rtr = (rx_frame.header.rtr != 0);
+    uint16_t len = twaifd_dlc2len(rx_frame.header.dlc);
+    if (len > 8U) len = 8U;
+    msg.dlc = (uint8_t)len;
+    msg.id = rx_frame.header.id & (msg.extd ? TWAI_EXT_ID_MASK : TWAI_STD_ID_MASK);
+    msg.timestamp_us = (uint32_t)esp_timer_get_time();
+    memcpy(msg.data, raw_buf, 8);
+
+    // Passive digital VBAT snoop fallback (OBD Mode $01 PID $42 Control Module Voltage)
+    if (!msg.extd && !msg.rtr && msg.dlc >= 5 &&
+        (msg.id >= 0x7E8U && msg.id <= 0x7EFU) &&
+        msg.data[1] == 0x41U && msg.data[2] == 0x42U) {
+      uint16_t mv = (uint16_t)(((uint16_t)msg.data[3] << 8) | msg.data[4]);
+      if (mv >= 5000U && mv <= 20000U) {
+        s_can_snoop_vbat_mv = mv;
+        s_can_snoop_ms = (uint32_t)(msg.timestamp_us / 1000UL);
+      }
+    }
+
+    rx_ring_push_isr(msg);
+    if (ctx != nullptr) {
+      ctx->rx_pulse_pending = true;
+    }
+  }
+  return false;
+}
+
+bool on_twai_state_change_isr(twai_node_handle_t handle,
+                              const twai_state_change_event_data_t *edata,
+                              void *user_ctx) {
+  (void)handle;
+  BusContext *ctx = static_cast<BusContext *>(user_ctx);
+  if (ctx != nullptr && edata != nullptr) {
+    if (edata->new_sta == TWAI_ERROR_BUS_OFF) {
+      ctx->bus_off_latched = true;
+      ctx->err_pulse_pending = true;
+    } else if (edata->new_sta == TWAI_ERROR_ACTIVE) {
+      ctx->bus_off_latched = false;
+    }
+  }
+  return false;
+}
+
+bool on_twai_error_isr(twai_node_handle_t handle,
+                       const twai_error_event_data_t *edata,
+                       void *user_ctx) {
+  (void)handle;
+  (void)edata;
+  BusContext *ctx = static_cast<BusContext *>(user_ctx);
+  if (ctx != nullptr) {
+    ctx->err_pulse_pending = true;
+  }
+  return false;
+}
+
+void apply_swcan_pins(SwcanMode mode) {
+  // TH8056KDC / NCV7356 truth table:
+  //   0 (Sleep)      : M0=0, M1=0
+  //   1 (83.333k HS) : M0=1, M1=0
+  //   2 (12V HVWU)   : M0=0, M1=1
+  //   3 (33.333k Nrm): M0=1, M1=1
+  const int m0 = (mode == SWCAN_MODE_HS_83K || mode == SWCAN_MODE_NORMAL_33K) ? HIGH : LOW;
+  const int m1 = (mode == SWCAN_MODE_HVWU_12V || mode == SWCAN_MODE_NORMAL_33K) ? HIGH : LOW;
+  digitalWrite(PIN_SWCAN_M0, m0);
+  digitalWrite(PIN_SWCAN_M1, m1);
+  s_swcan_mode = mode;
+}
+
+bool create_and_start_bus(BusContext &ctx) {
+  if (ctx.handle != nullptr) {
+    twai_node_disable(ctx.handle);
+    twai_node_delete(ctx.handle);
+    ctx.handle = nullptr;
+  }
+
+  for (uint8_t i = 0; i < TX_POOL_SLOTS; ++i) {
+    ctx.tx_slots[i].in_use = false;
+  }
+  ctx.bus_off_latched = false;
+
+  if (!ctx.enabled || ctx.bitrate < 5000UL || ctx.bitrate > 1000000UL) {
+    return true;
+  }
+
+  twai_onchip_node_config_t cfg;
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.io_cfg.tx = (gpio_num_t)ctx.tx_pin;
+  cfg.io_cfg.rx = (gpio_num_t)ctx.rx_pin;
+  cfg.io_cfg.quanta_clk_out = (gpio_num_t)-1;
+  cfg.io_cfg.bus_off_indicator = (gpio_num_t)-1;
+  cfg.bit_timing.bitrate = ctx.bitrate;
+  cfg.bit_timing.sp_permill = 800; // 80.0% automotive CAN / GMW3089 sample point
+  cfg.timestamp_resolution_hz = 0;
+  cfg.fail_retry_cnt = 15;         // Bounded retries prevent TX slot starvation on open bench
+  cfg.tx_queue_depth = TX_QUEUE_DEPTH;
+  cfg.intr_priority = 0;
+  cfg.flags.enable_listen_only = ctx.listen_only ? 1U : 0U;
+
+  if (twai_new_node_onchip(&cfg, &ctx.handle) != ESP_OK || ctx.handle == nullptr) {
+    ctx.handle = nullptr;
+    return false;
+  }
+
+  twai_event_callbacks_t cbs;
+  memset(&cbs, 0, sizeof(cbs));
+  cbs.on_tx_done = on_twai_tx_done_isr;
+  cbs.on_rx_done = on_twai_rx_done_isr;
+  cbs.on_state_change = on_twai_state_change_isr;
+  cbs.on_error = on_twai_error_isr;
+
+  if (twai_node_register_event_callbacks(ctx.handle, &cbs, &ctx) != ESP_OK) {
+    twai_node_delete(ctx.handle);
+    ctx.handle = nullptr;
+    return false;
+  }
+
+  twai_mask_filter_config_t fcfg;
+  memset(&fcfg, 0, sizeof(fcfg));
+  if (ctx.has_filter && ctx.filter_mask != 0) {
+    fcfg.id = ctx.filter_id;
+    fcfg.mask = ctx.filter_mask;
+    fcfg.is_ext = ctx.filter_ext ? 1U : 0U;
+  } else {
+    fcfg.id = 0;
+    fcfg.mask = 0; // Accept all 11-bit and 29-bit Classic CAN frames
+    fcfg.is_ext = 0;
+  }
+  fcfg.no_fd = 1;
+  twai_node_config_mask_filter(ctx.handle, 0, &fcfg);
+
+  if (twai_node_enable(ctx.handle) != ESP_OK) {
+    twai_node_delete(ctx.handle);
+    ctx.handle = nullptr;
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+
+bool gunkdong_twai_init() {
+  // Initialize TH8056KDC SW-CAN mode pins to 33.333 kbps Normal Mode (M0=1, M1=1)
+  pinMode(PIN_SWCAN_M0, OUTPUT);
+  pinMode(PIN_SWCAN_M1, OUTPUT);
+  apply_swcan_pins(SWCAN_MODE_NORMAL_33K);
+
+  // Configure optional VBAT ADC input
+  pinMode(PIN_VBAT_ADC, INPUT);
+  analogReadResolution(12);
+
+  memset(s_bus, 0, sizeof(s_bus));
+
+  // Bus 0: TWAI0 = 500 kbps P-Bus (GPIO20 TX, GPIO19 RX)
+  s_bus[CAN_BUS_PBUS].bus_idx = CAN_BUS_PBUS;
+  s_bus[CAN_BUS_PBUS].tx_pin = PIN_PBUS_TX;
+  s_bus[CAN_BUS_PBUS].rx_pin = PIN_PBUS_RX;
+  s_bus[CAN_BUS_PBUS].bitrate = PBUS_DEFAULT_BITRATE;
+  s_bus[CAN_BUS_PBUS].enabled = true;
+  s_bus[CAN_BUS_PBUS].listen_only = false;
+
+  // Bus 1: TWAI1 = 33.333 kbps SW-CAN I-Bus (GPIO18 TX, GPIO14 RX)
+  s_bus[CAN_BUS_IBUS].bus_idx = CAN_BUS_IBUS;
+  s_bus[CAN_BUS_IBUS].tx_pin = PIN_IBUS_TX;
+  s_bus[CAN_BUS_IBUS].rx_pin = PIN_IBUS_RX;
+  s_bus[CAN_BUS_IBUS].bitrate = IBUS_NORMAL_BITRATE;
+  s_bus[CAN_BUS_IBUS].enabled = true;
+  s_bus[CAN_BUS_IBUS].listen_only = false;
+
+  const bool ok0 = create_and_start_bus(s_bus[CAN_BUS_PBUS]);
+  const bool ok1 = create_and_start_bus(s_bus[CAN_BUS_IBUS]);
+  return ok0 && ok1;
+}
+
+bool gunkdong_twai_reconfig(uint8_t bus, uint32_t bitrate, bool listen_only, bool enabled) {
+  if (bus >= CAN_BUS_COUNT) {
+    return false;
+  }
+  BusContext &ctx = s_bus[bus];
+  if (ctx.enabled == enabled &&
+      ctx.bitrate == bitrate &&
+      ctx.listen_only == listen_only &&
+      (!enabled || ctx.handle != nullptr)) {
+    return true;
+  }
+  ctx.bitrate = bitrate;
+  ctx.listen_only = listen_only;
+  ctx.enabled = enabled;
+  return create_and_start_bus(ctx);
+}
+
+bool gunkdong_twai_set_filter(uint8_t bus, uint32_t id, uint32_t mask, bool is_ext) {
+  if (bus >= CAN_BUS_COUNT) {
+    return false;
+  }
+  BusContext &ctx = s_bus[bus];
+  ctx.has_filter = (mask != 0);
+  ctx.filter_id = id;
+  ctx.filter_mask = mask;
+  ctx.filter_ext = is_ext;
+  if (ctx.handle == nullptr) {
+    return true;
+  }
+  twai_node_disable(ctx.handle);
+  twai_mask_filter_config_t fcfg;
+  memset(&fcfg, 0, sizeof(fcfg));
+  fcfg.id = ctx.has_filter ? id : 0;
+  fcfg.mask = ctx.has_filter ? mask : 0;
+  fcfg.is_ext = (ctx.has_filter && is_ext) ? 1U : 0U;
+  fcfg.no_fd = 1;
+  const esp_err_t ferr = twai_node_config_mask_filter(ctx.handle, 0, &fcfg);
+  const esp_err_t eerr = twai_node_enable(ctx.handle);
+  return (ferr == ESP_OK) && (eerr == ESP_OK);
+}
+
+bool gunkdong_twai_tx(uint8_t bus, uint32_t id, bool extd, bool rtr,
+                      const uint8_t *data, uint8_t dlc, int timeout_ms) {
+  if (bus >= CAN_BUS_COUNT || dlc > 8U) {
+    return false;
+  }
+  BusContext &ctx = s_bus[bus];
+  if (!ctx.enabled || ctx.listen_only || ctx.handle == nullptr) {
+    return false;
+  }
+  if (ctx.bus_off_latched) {
+    twai_node_recover(ctx.handle);
+    return false;
+  }
+
+  const uint32_t now_ms = millis();
+  TxFrameSlot *slot = nullptr;
+  for (uint8_t n = 0; n < TX_POOL_SLOTS; ++n) {
+    const uint8_t idx = (uint8_t)((ctx.tx_alloc_cursor + n) % TX_POOL_SLOTS);
+    if (!ctx.tx_slots[idx].in_use ||
+        ((uint32_t)(now_ms - ctx.tx_slots[idx].queued_ms) > 500U)) {
+      slot = &ctx.tx_slots[idx];
+      ctx.tx_alloc_cursor = (uint8_t)((idx + 1U) % TX_POOL_SLOTS);
+      break;
+    }
+  }
+  if (slot == nullptr) {
+    return false;
+  }
+
+  memset(&slot->frame, 0, sizeof(slot->frame));
+  memset(slot->data, 0, sizeof(slot->data));
+  if (data != nullptr && dlc > 0U && !rtr) {
+    memcpy(slot->data, data, dlc);
+  }
+
+  slot->frame.header.id = id & (extd ? TWAI_EXT_ID_MASK : TWAI_STD_ID_MASK);
+  slot->frame.header.dlc = dlc;
+  slot->frame.header.ide = extd ? 1U : 0U;
+  slot->frame.header.rtr = rtr ? 1U : 0U;
+  slot->frame.header.fdf = 0;
+  slot->frame.buffer = (!rtr && dlc > 0U) ? slot->data : nullptr;
+  slot->frame.buffer_len = (!rtr) ? dlc : 0U;
+
+  slot->queued_ms = now_ms;
+  slot->in_use = true;
+
+  const esp_err_t err = twai_node_transmit(ctx.handle, &slot->frame, timeout_ms);
+  if (err != ESP_OK) {
+    slot->in_use = false;
+    gunkdong_led_pulse_error(120);
+    return false;
+  }
+
+  gunkdong_led_pulse_can();
+  return true;
+}
+
+bool gunkdong_twai_rx_pop(GunkCanMsg &out_msg) {
+  const uint16_t tail = s_rx_tail;
+  if (tail == s_rx_head) {
+    return false;
+  }
+  out_msg = s_rx_ring[tail];
+  s_rx_tail = (uint16_t)((tail + 1U) % RX_RING_SIZE);
+  return true;
+}
+
+void gunkdong_twai_rx_clear(uint8_t bus) {
+  if (bus == 0xFF) {
+    s_rx_tail = s_rx_head;
+    return;
+  }
+  // Filter ring in-place to preserve frames belonging to the other bus
+  GunkCanMsg kept[64];
+  uint8_t kept_cnt = 0;
+  GunkCanMsg m;
+  while (gunkdong_twai_rx_pop(m)) {
+    if (m.bus != bus && kept_cnt < 64) {
+      kept[kept_cnt++] = m;
+    }
+  }
+  for (uint8_t i = 0; i < kept_cnt; ++i) {
+    rx_ring_push_isr(kept[i]);
+  }
+}
+
+void gunkdong_twai_service() {
+  for (uint8_t b = 0; b < CAN_BUS_COUNT; ++b) {
+    BusContext &ctx = s_bus[b];
+    if (ctx.rx_pulse_pending) {
+      ctx.rx_pulse_pending = false;
+      gunkdong_led_pulse_can();
+    }
+    if (ctx.err_pulse_pending) {
+      ctx.err_pulse_pending = false;
+      gunkdong_led_pulse_error(150);
+    }
+    if (ctx.bus_off_latched && ctx.handle != nullptr) {
+      ctx.bus_off_latched = false;
+      twai_node_recover(ctx.handle);
+    }
+  }
+  if (s_rx_overflow) {
+    s_rx_overflow = false;
+    gunkdong_led_pulse_error(100);
+  }
+}
+
+bool gunkdong_twai_is_enabled(uint8_t bus) {
+  return (bus < CAN_BUS_COUNT) ? (s_bus[bus].enabled && s_bus[bus].handle != nullptr) : false;
+}
+
+bool gunkdong_twai_is_listen_only(uint8_t bus) {
+  return (bus < CAN_BUS_COUNT) ? s_bus[bus].listen_only : false;
+}
+
+uint32_t gunkdong_twai_get_bitrate(uint8_t bus) {
+  return (bus < CAN_BUS_COUNT) ? s_bus[bus].bitrate : 0;
+}
+
+uint8_t gunkdong_twai_get_error_flags(uint8_t bus) {
+  if (bus >= CAN_BUS_COUNT || s_bus[bus].handle == nullptr) {
+    return 0;
+  }
+  twai_node_status_t st;
+  memset(&st, 0, sizeof(st));
+  if (twai_node_get_info(s_bus[bus].handle, &st, nullptr) != ESP_OK) {
+    return 0;
+  }
+  uint8_t flags = 0;
+  if (st.state == TWAI_ERROR_WARNING) flags |= 0x04;
+  if (st.state == TWAI_ERROR_PASSIVE) flags |= 0x20;
+  if (st.state == TWAI_ERROR_BUS_OFF) flags |= 0x80;
+  return flags;
+}
+
+void gunkdong_swcan_set_mode(SwcanMode mode, bool auto_reconfig_bitrate) {
+  apply_swcan_pins(mode);
+  if (auto_reconfig_bitrate) {
+    if (mode == SWCAN_MODE_HS_83K) {
+      gunkdong_twai_reconfig(CAN_BUS_IBUS, IBUS_HISPEED_BITRATE,
+                             s_bus[CAN_BUS_IBUS].listen_only, true);
+    } else if (mode == SWCAN_MODE_NORMAL_33K) {
+      gunkdong_twai_reconfig(CAN_BUS_IBUS, IBUS_NORMAL_BITRATE,
+                             s_bus[CAN_BUS_IBUS].listen_only, true);
+    }
+  }
+}
+
+SwcanMode gunkdong_swcan_get_mode() {
+  return s_swcan_mode;
+}
+
+bool gunkdong_swcan_hvwu_pulse(uint32_t wake_id, uint16_t pulse_ms, uint16_t settle_ms) {
+  if (wake_id == 0) wake_id = 0x100U;
+  if (pulse_ms == 0) pulse_ms = 5U;
+  if (settle_ms == 0) settle_ms = 150U;
+
+  // Ensure TWAI1 is running at 33.333 kbps Normal timing for GMW3089 wake frame
+  if (!gunkdong_twai_is_enabled(CAN_BUS_IBUS) ||
+      gunkdong_twai_get_bitrate(CAN_BUS_IBUS) != IBUS_NORMAL_BITRATE) {
+    gunkdong_twai_reconfig(CAN_BUS_IBUS, IBUS_NORMAL_BITRATE, false, true);
+  }
+
+  gunkdong_led_set_hvwu(true);
+  apply_swcan_pins(SWCAN_MODE_HVWU_12V); // M0=0, M1=1 -> ~12V SW-CAN wave drive
+  delayMicroseconds(300);
+
+  const uint8_t wake_payload[8] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  const bool tx_ok = gunkdong_twai_tx(CAN_BUS_IBUS, wake_id, false, false,
+                                      wake_payload, 8, (int)pulse_ms + 15);
+  if (s_bus[CAN_BUS_IBUS].handle != nullptr) {
+    twai_node_transmit_wait_all_done(s_bus[CAN_BUS_IBUS].handle, (int)pulse_ms + 20);
+  }
+  delay(pulse_ms);
+
+  // Return TH8056KDC to 33.333 kbps Normal Mode (M0=1, M1=1) and allow ECUs to settle
+  apply_swcan_pins(SWCAN_MODE_NORMAL_33K);
+  gunkdong_led_set_hvwu(false);
+  delay(settle_ms);
+  return tx_ok;
+}
+
+uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
+  // Brief 30 us internal pull-down discharges any unpopulated floating GPIO0 trace
+  // capacitance (~10 pF -> <1 us RC) to 0 mV without disturbing a real 100k/22k divider.
+  pinMode(PIN_VBAT_ADC, INPUT_PULLDOWN);
+  delayMicroseconds(30);
+  pinMode(PIN_VBAT_ADC, INPUT);
+  delayMicroseconds(120);
+
+  uint32_t sum_mv = 0;
+  for (uint8_t i = 0; i < 4; ++i) {
+    sum_mv += (uint32_t)analogReadMilliVolts(PIN_VBAT_ADC);
+  }
+  const uint32_t pin_mv = sum_mv / 4U;
+
+  if (pin_mv >= VBAT_ADC_MIN_VALID_MV) {
+    if (out_adc_populated != nullptr) {
+      *out_adc_populated = true;
+    }
+    const uint32_t total_r = VBAT_DIV_R_TOP_OHM + VBAT_DIV_R_BOT_OHM;
+    const uint32_t vbat_mv = (pin_mv * total_r + (VBAT_DIV_R_BOT_OHM / 2U)) / VBAT_DIV_R_BOT_OHM;
+    return (vbat_mv > 65535UL) ? 65535U : (uint16_t)vbat_mv;
+  }
+
+  if (out_adc_populated != nullptr) {
+    *out_adc_populated = false;
+  }
+
+  // Graceful fallback to recently snooped digital CAN battery telemetry if available
+  if (s_can_snoop_vbat_mv != 0 && (uint32_t)(millis() - s_can_snoop_ms) < 30000UL) {
+    return s_can_snoop_vbat_mv;
+  }
+  return 0;
+}

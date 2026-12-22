@@ -17,7 +17,7 @@
   <!-- Top Title Banner -->
   <rect x="24" y="20" width="1552" height="74" rx="10" fill="url(#hdrGrad)" stroke="#388BFD" stroke-width="1.5"/>
   <text x="800" y="49" fill="#F0F6FC" font-size="22" font-weight="700" text-anchor="middle" letter-spacing="0.6">GUNKDONG&#8482; (GUNK DONGLE) &#8212; DUAL-CAN + 12V HVWU WIRING SCHEMATIC</text>
-  <text x="800" y="76" fill="#8B949E" font-size="13.5" font-weight="500" text-anchor="middle">ESP32-C6  &#8226;  500 kbps P-Bus HS-CAN (VP230)  &#8226;  33.3k / 83.3k I-Bus SW-CAN + 12V HVWU (TH8056KDC)  &#8226;  Switchable 5V Handheld VBUS Feed</text>
+  <text x="800" y="76" fill="#8B949E" font-size="13.5" font-weight="500" text-anchor="middle">ESP32-C6  &#8226;  500 kbps P-Bus HS-CAN (VP230)  &#8226;  33.3k / 83.3k I-Bus SW-CAN + 12V HVWU (TH8056KDC)  &#8226;  Optional Dual TLIN1027DRQ1 K-Line</text>
 
   <!-- ===================================================================== -->
   <!-- COLUMN 1: J1962 16-PIN OBD-II VEHICLE CONNECTOR (x=32..320)           -->
@@ -62,12 +62,12 @@
   <text x="60" y="910" fill="#8B949E" font-size="11"> Future ISO 9141 / KWP (unpopulated)</text>
   <circle cx="320" cy="895" r="5" fill="#A371F7"/>
 
-  <!-- Note inside OBD column showing clean CAN-only voltage telemetry -->
+  <!-- Optional VBAT ADC note inside OBD column -->
   <rect x="48" y="545" width="256" height="78" rx="6" fill="#161B22" stroke="#30363D" stroke-width="1"/>
-  <text x="176" y="567" fill="#E6EDF3" font-size="12" font-weight="700" text-anchor="middle">NO ANALOG VBAT ADC DIVIDER</text>
-  <text x="176" y="586" fill="#8B949E" font-size="11" text-anchor="middle">GPIO0 voltage divider is NOT used.</text>
-  <text x="176" y="603" fill="#8B949E" font-size="11" text-anchor="middle">Vehicle voltage is read digitally via</text>
-  <text x="176" y="618" fill="#8B949E" font-size="11" text-anchor="middle">CAN (I-Bus 0x060 / ECM Mode 01 $42).</text>
+  <text x="176" y="567" fill="#E6EDF3" font-size="12" font-weight="700" text-anchor="middle">OPTIONAL GPIO0 VBAT SENSE</text>
+  <text x="176" y="586" fill="#8B949E" font-size="11" text-anchor="middle">100k / 22k divider from Pin 16 +12V</text>
+  <text x="176" y="603" fill="#8B949E" font-size="11" text-anchor="middle">to GPIO0 (graceful CAN fallback if</text>
+  <text x="176" y="618" fill="#8B949E" font-size="11" text-anchor="middle">left unpopulated on DIY builds).</text>
 
 
   <!-- ===================================================================== -->
@@ -137,14 +137,14 @@
   <rect x="1176" y="778" width="265" height="34" rx="5" fill="#272112" stroke="#E3B341" stroke-width="1.3"/>
   <text x="1188" y="800" fill="#F2CC60" font-size="13" font-weight="700">GPIO3 &#8212; SW-CAN M1 (MODE1)</text>
 
-  <!-- GPIO16 & GPIO17 (Reserved K-Line) @ y=880, 922 -->
+  <!-- GPIO16, GPIO17/1 & GPIO7/6 (Optional Dual TLIN1027DRQ1 K-Line) @ y=880, 922 -->
   <circle cx="1160" cy="880" r="5" fill="#A371F7"/>
-  <rect x="1176" y="864" width="290" height="30" rx="5" fill="#1C1726" stroke="#A371F7" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="1188" y="884" fill="#D2A8FF" font-size="12.5" font-weight="700">GPIO16 &#8212; K-Line UART TX (Future)</text>
+  <rect x="1176" y="864" width="360" height="30" rx="5" fill="#1C1726" stroke="#A371F7" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="1188" y="884" fill="#D2A8FF" font-size="12" font-weight="700">GPIO16 TX / GPIO1 EN7 / GPIO6 EN8 (Opt K-Line)</text>
 
   <circle cx="1160" cy="922" r="5" fill="#A371F7"/>
-  <rect x="1176" y="906" width="290" height="30" rx="5" fill="#1C1726" stroke="#A371F7" stroke-width="1.2" stroke-dasharray="5,3"/>
-  <text x="1188" y="926" fill="#D2A8FF" font-size="12.5" font-weight="700">GPIO17 &#8212; K-Line UART RX (Future)</text>
+  <rect x="1176" y="906" width="360" height="30" rx="5" fill="#1C1726" stroke="#A371F7" stroke-width="1.2" stroke-dasharray="5,3"/>
+  <text x="1188" y="926" fill="#D2A8FF" font-size="12" font-weight="700">GPIO17 RX7 (Pin 7) / GPIO7 RX8 (Pin 8)</text>
 
 
   <!-- ===================================================================== -->
@@ -224,14 +224,14 @@
 
 
   <!-- ===================================================================== -->
-  <!-- COLUMN 2 BLOCK D: OPTIONAL FUTURE L9637D K-LINE (y=856..952)          -->
+  <!-- COLUMN 2 BLOCK D: OPTIONAL 2x TI TLIN1027DRQ1 K-LINE (y=856..952)     -->
   <!-- ===================================================================== -->
   <rect x="490" y="856" width="520" height="96" rx="10" fill="#171421" stroke="#A371F7" stroke-width="1.5" stroke-dasharray="6,4"/>
-  <text x="750" y="879" fill="#D2A8FF" font-size="13.5" font-weight="700" text-anchor="middle">RESERVED K-LINE TRANSCEIVER (L9637D &#8212; OPTIONAL FUTURE)</text>
-  <text x="506" y="902" fill="#D2A8FF" font-size="12" font-weight="600">K-Line Bus (Pins 7 &amp; 8)</text>
-  <text x="506" y="932" fill="#8B949E" font-size="11">Leave unpopulated for CAN-only Saab 9-3 NG (9440)</text>
-  <text x="994" y="885" fill="#D2A8FF" font-size="12" font-weight="600" text-anchor="end">TXD &#8592; GPIO16</text>
-  <text x="994" y="926" fill="#D2A8FF" font-size="12" font-weight="600" text-anchor="end">RXD &#8594; GPIO17</text>
+  <text x="750" y="879" fill="#D2A8FF" font-size="13.5" font-weight="700" text-anchor="middle">OPTIONAL DUAL K-LINE (2x TI TLIN1027DRQ1 &#8212; SAAB 9-5 / OG 9-3)</text>
+  <text x="506" y="902" fill="#D2A8FF" font-size="12" font-weight="600">OBD Pin 7 (#1) &amp; Saab Pin 8 (#2) + 510&#937; Pull-Ups</text>
+  <text x="506" y="932" fill="#8B949E" font-size="11">Optional (~$0.76/ea); leave unpopulated for NG9-3 (9440) CAN-only builds</text>
+  <text x="994" y="885" fill="#D2A8FF" font-size="11.5" font-weight="600" text-anchor="end">TXD&#8592;16 | EN&#8592;1,6</text>
+  <text x="994" y="926" fill="#D2A8FF" font-size="11.5" font-weight="600" text-anchor="end">RXD&#8594;17,7 (+4.7k)</text>
 
 
   <!-- ===================================================================== -->
@@ -319,8 +319,8 @@
   <rect x="32" y="976" width="1536" height="92" rx="9" fill="#121720" stroke="#30363D" stroke-width="1.5"/>
 
   <text x="52" y="1000" fill="#F0F6FC" font-size="13" font-weight="700">TH8056KDC MODE TRUTH TABLE (GPIO2 = M0, GPIO3 = M1):</text>
-  <text x="52" y="1022" fill="#8B949E" font-size="12" font-family="Consolas, monospace">M0=0, M1=0 &#8594; Sleep / Bus Off          |  M0=1, M1=0 &#8594; 12V High-Voltage Wake-Up (HVWU, 0x100)</text>
-  <text x="52" y="1042" fill="#8B949E" font-size="12" font-family="Consolas, monospace">M0=0, M1=1 &#8594; 83.333 kbps High-Speed   |  M0=1, M1=1 &#8594; 33.333 kbps Normal SW-CAN I-Bus</text>
+  <text x="52" y="1022" fill="#8B949E" font-size="12" font-family="Consolas, monospace">M0=0, M1=0 &#8594; Sleep / Bus Off          |  M0=1, M1=0 &#8594; 83.333 kbps High-Speed Mode</text>
+  <text x="52" y="1042" fill="#8B949E" font-size="12" font-family="Consolas, monospace">M0=0, M1=1 &#8594; 12V HVWU Wake Pulse      |  M0=1, M1=1 &#8594; 33.333 kbps Normal SW-CAN I-Bus</text>
 
   <line x1="835" y1="988" x2="835" y2="1056" stroke="#30363D" stroke-width="1.5"/>
 

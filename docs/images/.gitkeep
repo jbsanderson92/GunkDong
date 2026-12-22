@@ -1,0 +1,5 @@
+# DIY Build Photo Directory (`docs/images/`)
+# Drop personal build reference photos in this folder:
+#   - build_overview.jpg    (Assembled GunkDong OBD-II shell & USB-C port)
+#   - build_internals.jpg   (Internal ESP32-C6 + VP230 + TH8056KDC + optional 2x TLIN1027DRQ1 layout)
+#   - build_usb_cutout.jpg  (J1962 enclosure end-cap USB-C & WS2812 status window cutout)
