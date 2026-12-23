@@ -26,6 +26,118 @@
 | <img src="docs/images/dongle-board.jpg" alt="GunkDong internal circuit board" width="380" /> | <img src="docs/images/dongle-obd2-inside.jpg" alt="GunkDong internal OBD-II connector view" width="380" /> |
 <!-- GUNKDONG-GALLERY-END -->
 
+<!-- GUNKDONG-MASTER-PINOUT-START -->
+## Master Wiring Pinout (`ESP32-C6 SuperMini`)
+
+One universal `GunkDong` firmware binary supports both **Saab 9-3 NG (`9440`, 2003â€“2011) Dual-CAN (`P-Bus` + `I-Bus`)** builds and full **Dual-CAN + Dual K-Line** builds. If the optional `TLIN1027DRQ1` K-Line stage is omitted, `GunkDong` detects `KLINE_UNPOPULATED` at boot and operates cleanly in pure Dual-CAN mode with zero firmware changes.
+
+### 1. ESP32-C6 SuperMini Master GPIO Map
+
+With the SuperMini's onboard USB-C port facing **up**, pins `20, 19, 18, 14` sit along the **right edge** with `5V, GND, 3V3`, and pins `0, 1, 2, 3, 6, 7` sit along the **left edge**:
+
+| ESP32-C6 Pin | Firmware Macro | Signal / Bus Role | Destination Connection | Build Scope |
+| :--- | :--- | :--- | :--- | :--- |
+| **`GPIO20`** (Right) | `PIN_PBUS_TX` | `TWAI0 TX` (`500 kbps` P-Bus) | `VP230` Pin 1 (`D` / `CTX`) **or** `TJA1051T/3` Pin 1 (`TXD`) | **Required (P-Bus)** |
+| **`GPIO19`** (Right) | `PIN_PBUS_RX` | `TWAI0 RX` (`500 kbps` P-Bus) | `VP230` Pin 4 (`R` / `CRX`) **or** `TJA1051T/3` Pin 4 (`RXD`) | **Required (P-Bus)** |
+| **`GPIO18`** (Right) | `PIN_IBUS_TX` | `TWAI1 TX` (`33.3k / 83.3k` I-Bus) | `TH8056` / `NCV7356` `TxD` (`SOIC-8` Pin 1 / `SOIC-14` Pin 2) | **Required (I-Bus)** |
+| **`GPIO14`** (Right) | `PIN_IBUS_RX` | `TWAI1 RX` (`33.3k / 83.3k` I-Bus) | `TH8056` / `NCV7356` `RxD` **+ `4.7 kÎ© â€“ 10 kÎ©` pull-up to `3V3`** | **Required (I-Bus)** |
+| **`GPIO2`** (Left) | `PIN_SWCAN_M0` | SW-CAN `MODE0` | `TH8056` / `NCV7356` `MODE0` (`SOIC-8` Pin 2 / `SOIC-14` Pin 3) | **Required (I-Bus)** |
+| **`GPIO3`** (Left) | `PIN_SWCAN_M1` | SW-CAN `MODE1` (`12V HVWU`) | `TH8056` / `NCV7356` `MODE1` (`SOIC-8` Pin 3 / `SOIC-14` Pin 4) | **Required (I-Bus)** |
+| **`GPIO0`** (Left) | `PIN_VBAT_ADC` | Car battery sense (`ATRV` / guard) | Midpoint of `100 kÎ©` (to `+12V_IN`) and `22 kÎ©` (to `GND`) divider | Recommended |
+| **`GPIO8`** (Onboard) | `PIN_STATUS_RGB` | Onboard `WS2812` RGB status LED | Pre-wired onboard â€” leave header pin `8` unconnected (`NC`) | Built-in |
+| **`GPIO12 / 13`** | Native USB `D- / D+` | `COBS_NATIVE` / `SLCAN` / `ELM327` | Pre-wired to onboard SuperMini USB-C receptacle | Built-in |
+| **`3V3`** (Right) | `3.3V` Logic Rail | Regulated `3.3V` supply | `VP230` Pin 3 `VCC` (or `TJA1051T/3` Pin 5 `VIO`) + `RxD` pull-up | **Required** |
+| **`5V`** (Right) | `5V / VBUS` Rail | Shared with USB-C `VBUS` | `5.0V` buck output *(Handheld mode)* **or** `TJA1051T/3` Pin 3 `VCC` | Mode-dependent |
+| **`GND`** (Right) | Common Ground | Star ground reference | OBD Pins 4 & 5, transceiver `GND`s, buck `GND`, `22 kÎ©` divider leg | **Required** |
+| **`GPIO16`** (Right) | `PIN_KLINE_TX` | Shared K-Line UART `TXD` | `TLIN1027DRQ1` #1 & #2 Pin 4 (`TXD`) *(leave `NC` for CAN-only)* | Optional K-Line |
+| **`GPIO17`** (Right) | `PIN_KLINE7_RX` | K-Line #1 UART `RXD` (OBD Pin 7) | `TLIN1027DRQ1` #1 Pin 1 (`RXD`) *(leave `NC` for CAN-only)* | Optional K-Line |
+| **`GPIO1`** (Left) | `PIN_KLINE7_EN` | K-Line #1 Enable (OBD Pin 7) | `TLIN1027DRQ1` #1 Pin 2 (`EN`) *(leave `NC` for CAN-only)* | Optional K-Line |
+| **`GPIO7`** (Left) | `PIN_KLINE8_RX` | K-Line #2 UART `RXD` (OBD Pin 8) | `TLIN1027DRQ1` #2 Pin 1 (`RXD`) *(leave `NC` for CAN-only)* | Optional K-Line |
+| **`GPIO6`** (Left) | `PIN_KLINE8_EN` | K-Line #2 Enable (OBD Pin 8) | `TLIN1027DRQ1` #2 Pin 2 (`EN`) *(leave `NC` for CAN-only)* | Optional K-Line |
+
+---
+
+### 2. J1962M 16-Pin OBD-II Male Plug Pinout
+
+| OBD-II Pin | Saab Vehicle Signal | Internal `GunkDong` Connection | Build Scope |
+| :---: | :--- | :--- | :--- |
+| **Pin 1** | **I-Bus (`SW-CAN`, `33.333 / 83.333 kbps`)** | `TH8056` / `NCV7356` **`CANH`** (plus `6.49 kÎ©` leg to `LOAD`) | **Required (`NG9-3`)** |
+| **Pin 4** | **Chassis Ground** | Bridge directly to **OBD Pin 5** and connect to star **`GND`** | **Required** |
+| **Pin 5** | **Signal Ground** | Bridge directly to **OBD Pin 4** and connect to star **`GND`** | **Required** |
+| **Pin 6** | **P-Bus `CANH` (`HS-CAN`, `500 kbps`)** | `VP230` / `TJA1051T/3` **Pin 7 (`CANH`)** | **Required (`NG9-3`)** |
+| **Pin 14** | **P-Bus `CANL` (`HS-CAN`, `500 kbps`)** | `VP230` / `TJA1051T/3` **Pin 6 (`CANL`)** | **Required (`NG9-3`)** |
+| **Pin 16** | **`+12V` Battery (`+30` Constant)** | `1Aâ€“2A` fuse â†’ `SS24` Schottky diode (stripe to `+12V_IN`) | **Required** |
+| **Pin 7** | Primary K-Line (`ISO 9141-2` / `KWP2000`) | `TLIN1027DRQ1` #1 `LIN` bus node *(leave `NC` for CAN-only)* | Optional (`9-5` / `OG9-3` / Xenon) |
+| **Pin 8** | Secondary Saab Body / Chassis K-Line | `TLIN1027DRQ1` #2 `LIN` bus node *(leave `NC` for CAN-only)* | Optional (`9-5` / `OG9-3` / Xenon) |
+| **Pins 2, 3, 9â€“13, 15** | Unused | Leave unconnected (`NC`) | Unused |
+
+---
+
+### 3. P-Bus High-Speed CAN Transceiver (`TWAI0`, `500 kbps`)
+
+> [!IMPORTANT]
+> **Remove any `120 Î©` (`121`) termination resistor across `CANH` and `CANL` on breakout modules.** The Saab 9-3 P-Bus is already terminated at `60 Î©` (`2 Ã— 120 Î©`) inside the vehicle harness; adding a third `120 Î©` resistor loads the bus down to `40 Î©`.
+
+| SOIC-8 Pin | Option A: `SN65HVD230` (`VP230`, `3.3V`-Only) | Option B: `TJA1051T/3` (`5V` Drive + `3.3V VIO`) |
+| :---: | :--- | :--- |
+| **Pin 1** | `D` (`CTX`) â†’ ESP32-C6 **`GPIO20`** | `TXD` â†’ ESP32-C6 **`GPIO20`** |
+| **Pin 2** | `GND` â†’ Common **`GND`** | `GND` â†’ Common **`GND`** |
+| **Pin 3** | `VCC` â†’ ESP32-C6 **`3V3` ONLY** *(never `5V`!)* + `100 nF` cap to `GND` | `VCC` â†’ **`5V` rail** + `100 nF` ceramic cap to `GND` |
+| **Pin 4** | `R` (`CRX`) â†’ ESP32-C6 **`GPIO19`** | `RXD` â†’ ESP32-C6 **`GPIO19`** |
+| **Pin 5** | `Vref` â†’ Leave unconnected (`NC`) | `VIO` â†’ ESP32-C6 **`3V3`** + `100 nF` cap to `GND` *(must be `/3` suffix)* |
+| **Pin 6** | `CANL` â†’ **OBD-II Pin 14** *(no `120 Î©` termination)* | `CANL` â†’ **OBD-II Pin 14** *(no `120 Î©` termination)* |
+| **Pin 7** | `CANH` â†’ **OBD-II Pin 6** *(no `120 Î©` termination)* | `CANH` â†’ **OBD-II Pin 6** *(no `120 Î©` termination)* |
+| **Pin 8** | `Rs` â†’ **`GND`** (or breakout's `10 kÎ©` slope resistor to `GND`) | `S` (Silent) â†’ Tie directly to **`GND`** |
+
+---
+
+### 4. I-Bus Single-Wire CAN Transceiver (`TWAI1`, `33.333 / 83.333 kbps` + `12V HVWU`)
+
+> [!WARNING]
+> **Verify `SOIC-8` vs. `SOIC-14` package pin numbers before applying `12V`.** On the **8-pin `SOIC-8`** (`TH8056` 8-pin / `NCV7356D1G`), **`VBAT` is Pin 5**. On the **14-pin `SOIC-14`** (`TH8056KDC` / `NCV7356D2G`), **`VBAT` is Pin 10** and Pin 5 is the `3.3V RxD` logic output.
+
+| Signal | `SOIC-8` Pin | `SOIC-14` Pin | Wiring & Required Passive Components |
+| :--- | :---: | :---: | :--- |
+| **`TxD`** | **Pin 1** | **Pin 2** | ESP32-C6 **`GPIO18`** |
+| **`MODE0`** | **Pin 2** | **Pin 3** | ESP32-C6 **`GPIO2`** (`MODE0=1, MODE1=1` Normal; `MODE0=1, MODE1=0` `83.3k` High-Speed) |
+| **`MODE1`** | **Pin 3** | **Pin 4** | ESP32-C6 **`GPIO3`** (`MODE0=0, MODE1=1` drives `12V` High-Voltage Wake-Up on `CANH`) |
+| **`RxD`** | **Pin 4** | **Pin 5** | ESP32-C6 **`GPIO14`** **+ external pull-up resistor to `3V3`** (`4.7 kÎ© â€“ 10 kÎ©` ideal; `2.2 kÎ© â€“ 15 kÎ©` valid; open-drain output) |
+| **`VBAT`** | **Pin 5** | **Pin 10** | Protected **`+12V_IN`** + `100 nF` & `1 ÂµF` (`50V`) ceramic caps to `GND` *(never place a series resistor on `VBAT`; `TH8056` requires full `12V` to transmit SW-CAN dominant bits and `HVWU` pulses)* |
+| **`LOAD`** | **Pin 6** | **Pin 11** | **`6.49 kÎ©` (`1%`, `0.25W`; `6.2 kÎ© â€“ 6.8 kÎ©` prototype tolerance) resistor across `LOAD` and `CANH`** *(never ground `LOAD`)* |
+| **`CANH`** | **Pin 7** | **Pin 12** | **OBD-II Pin 1** + other leg of `6.49 kÎ©` resistor from `LOAD` *(optional `100â€“220 pF` EMC cap to `GND`)* |
+| **`GND`** | **Pin 8** | **Pins 1, 7, 8, 14** | Common **`GND`** *(bridge all four `GND` pins together on `SOIC-14`)* |
+| **`INH` / `NC`** | â€” | **Pins 6, 9, 13** | Leave unconnected (`NC`) |
+
+---
+
+### 5. `+12V_IN` Protection, `VBAT` Sense & `5V` Power Configurations
+
+1. **Protected `+12V_IN` Input Stage (All Builds):**
+   * **OBD-II Pin 16 (`+12V`)** â†’ `1Aâ€“2A` fuse / polyfuse â†’ **`SS24`** (`2A 40V` Schottky diode, cathode/stripe forms **`+12V_IN`**) â†’ optional **`SMBJ24A`** `24V` load-dump TVS diode to `GND`.
+   * **`+12V_IN`** must always feed `TH8056` / `NCV7356` **`VBAT`** (even on laptop-powered builds).
+2. **`VBAT` ADC Divider (`GPIO0` â€” Recommended):**
+   * **`100 kÎ©`** from `+12V_IN` to **`GPIO0`**, and **`22 kÎ©`** (plus optional `100 nF` filter cap) from **`GPIO0`** to **`GND`**. Scales `12.60V` to `2.27V` (`14.40V` alternator charging to `2.60V`) for live `GunkDiag` voltage telemetry, `ATRV`, and the `11.80V` ECU flasher pre-flight lock.
+3. **Select One `5V` Rail Topology:**
+   * **Config A â€” Batteryless Handheld Power-Out Build (`GunkDiag` Waveshare ESP32-P4 / `ES3C35P`):** Wire `+12V_IN` and `GND` into a **`12V-to-5V` (`1.5Aâ€“2A`) buck converter**, verify **`5.0V`** output with a multimeter first, and connect buck `5V OUT` to the SuperMini's **`5V`** pin. Because the SuperMini bridges its `5V` pin directly to USB-C `VBUS`, plugging into the car powers both `GunkDong` and the `GunkDiag` handheld over a single passive USB-C 2.0 cable.
+   * **Config B â€” Dedicated Windows Laptop Build (`TrionicCANFlasher` / `Tech2Win` / `SavvyCAN`):** Omit the `12V-to-5V` buck converter and leave the SuperMini's `5V` pin disconnected (unless feeding `TJA1051T/3` Pin 3 `VCC`). The laptop powers the ESP32-C6 over USB-C while `+12V_IN` powers `TH8056 VBAT`.
+
+> [!CAUTION]
+> **DIY `5V` Buck Backfeed Warning:** On an off-the-shelf ESP32-C6 SuperMini with a `12V-to-5V` buck converter hardwired directly to the `5V` pin, **always unplug `GunkDong` from car `12V` / OBD-II before plugging USB-C into a Windows PC or laptop** so the buck converter and PC USB host never fight over `5V VBUS`. (Custom PCB revisions add an ideal-diode / USB power-mux stage to isolate `VBUS` automatically.)
+
+---
+
+### 6. Arduino IDE Flash Settings (`GunkDong.ino`)
+
+Flash using **`esp32` by Espressif Systems (`v3.3.12+`)** with `12V` OBD power disconnected:
+
+* **Board:** `ESP32C6 Dev Module`
+* **USB CDC On Boot:** `Enabled` *(mandatory â€” leaving Disabled routes `Serial` to `GPIO16/17` instead of USB-C)*
+* **CPU Frequency:** `160MHz (WiFi)`
+* **Flash Size / Mode:** `4MB (32Mb)` / `QIO` / `80MHz`
+* **Partition Scheme:** `Default 4MB with spiffs (1.2MB APP/1.5MB SPIFFS)`
+* **Core Debug Level:** `None` *(prevents ESP-IDF log text from corrupting binary `COBS_NATIVE` / `J2534` frames)*
+<!-- GUNKDONG-MASTER-PINOUT-END -->
+
 ## 1. Overview
 
 **GunkDong™ (`Gunk Dongle™`)** is a clean-room **dual-CAN (`TWAI0` + `TWAI1`) + optional dual K-Line (`OBD Pin 7 & Saab Pin 8`)** `ESP32-C6` USB-C vehicle diagnostic and ECU flashing interface built for **[`GunkDiag™`](https://github.com/jbsanderson92/GunkDiag)** touch handhelds and Windows automotive suites:
