@@ -10,6 +10,22 @@
 
 ---
 
+<!-- GUNKDONG-GALLERY-START -->
+## Hardware & Live 12V Demo
+
+<p align="center">
+  <img src="docs/images/working-off-12v.jpg" alt="GunkDong running off 12V power and linked to GunkDiag over USB-C" width="760" />
+  <br />
+  <em>GunkDong running off 12V power, supplying 5V VBUS and dual-CAN link over USB-C to the GunkDiag handheld.</em>
+</p>
+
+| Enclosure â€” Front | Enclosure â€” Back |
+| :---: | :---: |
+| <img src="docs/images/dongle-frontside.jpg" alt="GunkDong frontside" width="380" /> | <img src="docs/images/dongle-backside.jpg" alt="GunkDong backside" width="380" /> |
+| **Internal ESP32-C6 + I-Bus / P-Bus Board** | **Internal J1962M OBD-II Pin Wiring** |
+| <img src="docs/images/dongle-board.jpg" alt="GunkDong internal circuit board" width="380" /> | <img src="docs/images/dongle-obd2-inside.jpg" alt="GunkDong internal OBD-II connector view" width="380" /> |
+<!-- GUNKDONG-GALLERY-END -->
+
 ## 1. Overview
 
 **GunkDong™ (`Gunk Dongle™`)** is a clean-room **dual-CAN (`TWAI0` + `TWAI1`) + optional dual K-Line (`OBD Pin 7 & Saab Pin 8`)** `ESP32-C6` USB-C vehicle diagnostic and ECU flashing interface built for **[`GunkDiag™`](https://github.com/jbsanderson92/GunkDiag)** touch handhelds and Windows automotive suites:
