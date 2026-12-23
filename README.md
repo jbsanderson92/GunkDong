@@ -10,6 +10,24 @@
 
 ---
 
+<!-- GUNKDONG-PAYPAL-START -->
+## Order a Pre-Built Dongle
+
+You can build **GunkDong** yourself for free using the open pinout and firmware in this repository, or order an assembled and tested unit directly through PayPal:
+
+<p align="center">
+  <a href="https://www.paypal.com/ncp/payment/KDH75FHN378D2">
+    <img src="https://img.shields.io/badge/PayPal-Buy_Now-FFD140?style=for-the-badge&logo=paypal&logoColor=white&labelColor=003087" alt="Buy Now with PayPal" />
+  </a>
+  <br />
+  <a href="https://www.paypal.com/ncp/payment/KDH75FHN378D2">
+    <img src="https://www.paypalobjects.com/images/Debit_Credit_APM.svg" alt="Accepted payment cards" />
+  </a>
+  <br />
+  <sub><a href="https://www.paypal.com/ncp/payment/KDH75FHN378D2">Enter shipping details &amp; pay via PayPal Hosted Checkout</a></sub>
+</p>
+<!-- GUNKDONG-PAYPAL-END -->
+
 <!-- GUNKDONG-GALLERY-START -->
 ## Hardware & Live 12V Demo
 
