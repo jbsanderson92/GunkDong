@@ -4,6 +4,7 @@
 [![Companion App: GunkDongleStudio v2.0.1](https://img.shields.io/badge/Windows%20Studio%20%2B%20J2534-GunkDongleStudio%20v2.0.1-0EA5A0?style=for-the-badge)](https://github.com/jbsanderson92/GunkDongleStudio)
 [![Firmware License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/Firmware-PolyForm%20Noncommercial%201.0.0-8B0000?style=for-the-badge)](LICENSE.md)
 [![Hardware License: CC BY-NC-SA 4.0](https://img.shields.io/badge/Hardware-CC%20BY--NC--SA%204.0-2E5A88?style=for-the-badge)](LICENSE.md)
+[![Report an Issue](https://img.shields.io/badge/Report%20Issues-GitHub-D97706?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jbsanderson92/GunkDong/issues/new)
 [![Donate via PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/donate/?business=KK8LANY5RT7ZC&no_recurring=0&item_name=to+support+more+3AM+projects&currency_code=USD)
 
 **Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC. All Commercial Rights Reserved.**  
@@ -15,9 +16,10 @@
 > `v2.0.1` fixes raw CAN / ISO-TP TX ACK verification, removes the `12.6 V` desk `READ_VBATT` fallback, locks down BLE COBS & BLE ELM327 security, and eliminates `COM1..COM64` blind probing. Use strictly for **diagnostics, logging, and bench/in-car testing** while J2534 error-path validation is being road-tested. See [`RELEASE_NOTES_v2.0.1.md`](RELEASE_NOTES_v2.0.1.md).
 
 > [!IMPORTANT]
-> **Repository Ecosystem & Unreleased Handheld Notice**
+> **Repository Ecosystem, Bug Reports & Unreleased Handheld Notice**
 > - **ESP32-C6 Hardware & Firmware (This Repository):** **[`github.com/jbsanderson92/GunkDong`](https://github.com/jbsanderson92/GunkDong)**
 > - **Windows Companion App (`GunkDongleStudio.exe`) & 32-Bit SAE J2534 Driver (`GunkDongleJ2534.dll`):** **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)**
+> - **Report Bugs & Testing Issues:** Please report any firmware, hardware, J2534, or Studio issues at **[`https://github.com/jbsanderson92/GunkDong/issues/new`](https://github.com/jbsanderson92/GunkDong/issues/new)**
 > - **Upcoming `GunkDiag™` Handheld:** `Gunk Dongle v2.0` already includes native wire compatibility for the upcoming **`GunkDiag™` Handheld**, an *upcoming, currently unreleased standalone touchscreen diagnostic handheld* in private development. Only **Gunk Dongle v2.0** and **Gunk Dongle Studio v2.0** are part of this public release.
 
 > [!TIP]
