@@ -292,3 +292,11 @@ Clone **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsande
 - **Hardware Pinouts & Schematics License:** Wiring diagrams and pinout documentation are licensed under **[`CC BY-NC-SA 4.0`](LICENSE.md)**. Unprovisioned personal DIY builds remain **100% functional and uncrippled** while identifying in `HELLO_INFO` / `STDI` as `"GunkDong DIY PERSONAL BUILD - NOT FOR RESALE"`.
 - **"AS IS" No-Warranty & Automotive Liability Disclaimer:** THIS FIRMWARE, HARDWARE DESIGN, AND SOFTWARE ARE PROVIDED **"AS IS"**, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. INTERFACING WITH VEHICLE CAN/OBD NETWORKS, AUTONOMOUS CONVENIENCE FUNCTIONS, OR ECU PROGRAMMING CARRIES INHERENT RISK. IN NO EVENT SHALL **JOHN BENJAMIN SANDERSON** OR **SANDERSON TECH LLC** BE LIABLE FOR ANY CLAIM, MODULE BRICKING, INTERRUPTED FLASH, ELECTRICAL DAMAGE, SAFETY INCIDENT, OR INCIDENTAL/CONSEQUENTIAL DAMAGES ARISING FROM THE USE OR MISUSE OF THIS HARDWARE OR SOFTWARE—INCLUDING ANY ATTEMPT TO FLASH MODULES OVER BLUETOOTH OR USE EXPERIMENTAL `[IN DEBUGGING]` FEATURES ON PUBLIC ROADS.
 - **Trademarks & Non-Affiliation:** `GunkDong™`, `Gunk Dongle™`, `Gunk Dongle Studio™`, `GunkDiag™`, and `Gunk Diagnostics™` are trademarks of **John Benjamin Sanderson / Sanderson Tech LLC**. This project is an independent clean-room engineering effort and is **not affiliated with, endorsed by, or sponsored by** Saab Automobile AB, Orio AB / Hedin Parts, General Motors (GM), Cadillac, Bosch, Drew Technologies, or the authors of `Tech2Win`, `GlobalTIS`, `TIS2000`, `TrionicCANFlasher`, `T8Suite`, `T7Suite`, `SavvyCAN`, `FORScan`, `Car Scanner`, `Torque`, `Just4Trionic`, or `OBDLink`. All third-party product and vehicle names belong to their respective owners and are referenced strictly under nominative fair use to describe protocol compatibility.
+
+---
+
+<p align="center">
+  <img src="docs/images/bench-and-bun-collage.jpg" alt="Late-night PCB hardware mods, Saab board experiments, and shop supervisor rabbit" width="560" />
+  <br />
+  <sub><em>Late-night bench prototypes, PCB/thermal mods &amp; the shop supervisor.</em></sub>
+</p>
