@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "gunkdong_twai.h"
+#include "gd_blkx_c6.h"
 #include "gunkdong_pins.h"
 #include "gunkdong_led.h"
+#include "driver/gpio.h"
 #include "esp_timer.h"
+#include "soc/twai_struct.h"
 #include <string.h>
 
 namespace {
@@ -31,12 +34,17 @@ struct BusContext {
   bool               enabled;
   bool               listen_only;
   bool               has_filter;
+  volatile uint32_t  rx_missed_cnt;
   bool               filter_ext;
   uint32_t           filter_id;
   uint32_t           filter_mask;
   volatile bool      bus_off_latched;
   volatile bool      err_pulse_pending;
   volatile bool      rx_pulse_pending;
+  volatile bool      tx_fail_recovery_pending;
+  volatile uint32_t  tx_fail_ms;
+  uint32_t           last_recover_ms;
+  volatile bool      valid_rx_seen;
   uint8_t            tx_alloc_cursor;
   TxFrameSlot        tx_slots[TX_POOL_SLOTS];
 };
@@ -48,6 +56,8 @@ GunkCanMsg        s_rx_ring[RX_RING_SIZE];
 volatile uint16_t s_rx_head = 0;
 volatile uint16_t s_rx_tail = 0;
 volatile bool     s_rx_overflow = false;
+volatile uint32_t s_rx_overflow_cnt = 0;
+volatile uint32_t s_twai_err_isr_cnt = 0;
 
 volatile uint16_t s_can_snoop_vbat_mv = 0;
 volatile uint32_t s_can_snoop_ms      = 0;
@@ -57,6 +67,7 @@ inline void rx_ring_push_isr(const GunkCanMsg &m) {
   const uint16_t next = (uint16_t)((head + 1U) % RX_RING_SIZE);
   if (next == s_rx_tail) {
     s_rx_overflow = true;
+      s_rx_overflow_cnt++;
     return;
   }
   s_rx_ring[head] = m;
@@ -77,6 +88,11 @@ bool on_twai_tx_done_isr(twai_node_handle_t handle,
     }
     if (!edata->is_tx_success) {
       ctx->err_pulse_pending = true;
+      ctx->tx_fail_recovery_pending = true;
+      ctx->tx_fail_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+    } else {
+      ctx->bus_off_latched = false;
+      ctx->tx_fail_recovery_pending = false;
     }
   }
   return false;
@@ -105,6 +121,16 @@ bool on_twai_rx_done_isr(twai_node_handle_t handle,
     msg.timestamp_us = (uint32_t)esp_timer_get_time();
     memcpy(msg.data, raw_buf, 8);
 
+    if (ctx != nullptr) {
+      ctx->bus_off_latched = false;
+      ctx->tx_fail_recovery_pending = false;
+      ctx->valid_rx_seen = true;
+      ctx->rx_pulse_pending = true;
+    }
+    if (!msg.rtr && gdBlkxC6OnCanRx(msg.bus, msg.id, msg.data, msg.dlc, msg.extd)) {
+      continue;
+    }
+
     // Passive digital VBAT snoop fallback (OBD Mode $01 PID $42 Control Module Voltage)
     if (!msg.extd && !msg.rtr && msg.dlc >= 5 &&
         (msg.id >= 0x7E8U && msg.id <= 0x7EFU) &&
@@ -117,9 +143,6 @@ bool on_twai_rx_done_isr(twai_node_handle_t handle,
     }
 
     rx_ring_push_isr(msg);
-    if (ctx != nullptr) {
-      ctx->rx_pulse_pending = true;
-    }
   }
   return false;
 }
@@ -147,7 +170,16 @@ bool on_twai_error_isr(twai_node_handle_t handle,
   (void)edata;
   BusContext *ctx = static_cast<BusContext *>(user_ctx);
   if (ctx != nullptr) {
-    ctx->err_pulse_pending = true;
+    ctx->rx_missed_cnt++;
+    bool tx_active = ctx->valid_rx_seen;
+    for (uint8_t i = 0; !tx_active && i < TX_POOL_SLOTS; ++i) {
+      if (ctx->tx_slots[i].in_use) {
+        tx_active = true;
+      }
+    }
+    if (tx_active) {
+      ctx->err_pulse_pending = true;
+    }
   }
   return false;
 }
@@ -176,6 +208,9 @@ bool create_and_start_bus(BusContext &ctx) {
     ctx.tx_slots[i].in_use = false;
   }
   ctx.bus_off_latched = false;
+  ctx.tx_fail_recovery_pending = false;
+  ctx.valid_rx_seen = false;
+  ctx.rx_missed_cnt = 0;
 
   if (!ctx.enabled || ctx.bitrate < 5000UL || ctx.bitrate > 1000000UL) {
     return true;
@@ -200,12 +235,21 @@ bool create_and_start_bus(BusContext &ctx) {
     return false;
   }
 
+  // Keep RX line pulled HIGH (recessive) on 5V USB bench / bare SuperMini so unpowered
+  // open-drain transceivers or floating RX pins never cause TWAI error ISR storms.
+  (void)gpio_pulldown_dis((gpio_num_t)ctx.rx_pin);
+  (void)gpio_pullup_en((gpio_num_t)ctx.rx_pin);
+
   twai_event_callbacks_t cbs;
   memset(&cbs, 0, sizeof(cbs));
   cbs.on_tx_done = on_twai_tx_done_isr;
   cbs.on_rx_done = on_twai_rx_done_isr;
   cbs.on_state_change = on_twai_state_change_isr;
-  cbs.on_error = on_twai_error_isr;
+  // CRITICAL: Do NOT register cbs.on_error (BEI)! On 5V USB bench (VBAT=0V), unpowered
+  // TH8056 SW-CAN / transceiver RXD can sit dominant LOW and fire >50,000 BEI ISRs/sec,
+  // starving the single-core ESP32-C6 BLE Link Layer during 150 us CONNECT_IND turnaround.
+  cbs.on_error = nullptr;
+  (void)on_twai_error_isr;
 
   if (twai_node_register_event_callbacks(ctx.handle, &cbs, &ctx) != ESP_OK) {
     twai_node_delete(ctx.handle);
@@ -226,6 +270,17 @@ bool create_and_start_bus(BusContext &ctx) {
   }
   fcfg.no_fd = 1;
   twai_node_config_mask_filter(ctx.handle, 0, &fcfg);
+
+  // CRITICAL HARDWARE FIX: esp_twai_onchip.c's twai_hal_init() unconditionally enables
+  // BEI (bit 7 = 0x80), ALI (bit 6 = 0x40), and EPI (bit 5 = 0x20) in TWAIx.interrupt_enable
+  // even when cbs.on_error == nullptr! On 5V USB bench (VBAT=0V), unpowered TH8056 / CAN
+  // transceivers clamp RXD dominant LOW and fire _node_isr_main up to 83,333 times/sec on the
+  // single-core C6, starving BLE Slave Connection Events #0..#5 (HCI 0x3E / 0x23e).
+  // Clear BEI|ALI|EPI in Reset Mode before twai_node_enable() (keeping RI|TI|EI active).
+  {
+    twai_dev_t *hw = (ctx.bus_idx == CAN_BUS_PBUS) ? &TWAI0 : &TWAI1;
+    hw->interrupt_enable.val &= ~0xE0UL;
+  }
 
   if (twai_node_enable(ctx.handle) != ESP_OK) {
     twai_node_delete(ctx.handle);
@@ -398,6 +453,7 @@ void gunkdong_twai_rx_clear(uint8_t bus) {
 }
 
 void gunkdong_twai_service() {
+  const uint32_t now_ms = millis();
   for (uint8_t b = 0; b < CAN_BUS_COUNT; ++b) {
     BusContext &ctx = s_bus[b];
     if (ctx.rx_pulse_pending) {
@@ -408,9 +464,46 @@ void gunkdong_twai_service() {
       ctx.err_pulse_pending = false;
       gunkdong_led_pulse_error(150);
     }
-    if (ctx.bus_off_latched && ctx.handle != nullptr) {
+
+    bool any_tx_in_flight = false;
+    for (uint8_t s = 0; s < TX_POOL_SLOTS; ++s) {
+      if (ctx.tx_slots[s].in_use && (uint32_t)(now_ms - ctx.tx_slots[s].queued_ms) <= 250UL) {
+        any_tx_in_flight = true;
+        break;
+      }
+    }
+
+    if (ctx.valid_rx_seen) {
+      ctx.valid_rx_seen = false;
       ctx.bus_off_latched = false;
-      twai_node_recover(ctx.handle);
+      ctx.tx_fail_recovery_pending = false;
+      ctx.rx_missed_cnt = 0;
+      if (ctx.handle != nullptr && !any_tx_in_flight) {
+        twai_node_status_t st;
+        memset(&st, 0, sizeof(st));
+        if (twai_node_get_info(ctx.handle, &st, nullptr) == ESP_OK &&
+            st.state != TWAI_ERROR_ACTIVE) {
+          (void)create_and_start_bus(ctx);
+        }
+      }
+    } else if (ctx.bus_off_latched && ctx.handle != nullptr &&
+               (ctx.last_recover_ms == 0U || (uint32_t)(now_ms - ctx.last_recover_ms) >= 1500UL)) {
+      ctx.bus_off_latched = false;
+      ctx.tx_fail_recovery_pending = false;
+      ctx.rx_missed_cnt = 0;
+      ctx.last_recover_ms = (now_ms != 0U) ? now_ms : 1U;
+      if (twai_node_recover(ctx.handle) != ESP_OK && !any_tx_in_flight) {
+        (void)create_and_start_bus(ctx);
+      }
+    } else if (ctx.tx_fail_recovery_pending && ctx.handle != nullptr &&
+               !any_tx_in_flight && (uint32_t)(now_ms - ctx.tx_fail_ms) >= 250UL &&
+               (ctx.last_recover_ms == 0U || (uint32_t)(now_ms - ctx.last_recover_ms) >= 1500UL)) {
+      // Recover cleanly once from un-ACKed desk transmit (throttled >=1.5s so bench never loops)
+      ctx.tx_fail_recovery_pending = false;
+      ctx.bus_off_latched = false;
+      ctx.rx_missed_cnt = 0;
+      ctx.last_recover_ms = (now_ms != 0U) ? now_ms : 1U;
+      (void)create_and_start_bus(ctx);
     }
   }
   if (s_rx_overflow) {
@@ -441,6 +534,9 @@ uint8_t gunkdong_twai_get_error_flags(uint8_t bus) {
     return 0;
   }
   uint8_t flags = 0;
+  if (s_bus[bus].tx_fail_recovery_pending && st.state != TWAI_ERROR_BUS_OFF) {
+    return 0;
+  }
   if (st.state == TWAI_ERROR_WARNING) flags |= 0x04;
   if (st.state == TWAI_ERROR_PASSIVE) flags |= 0x20;
   if (st.state == TWAI_ERROR_BUS_OFF) flags |= 0x80;
@@ -526,4 +622,39 @@ uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
     return s_can_snoop_vbat_mv;
   }
   return 0;
+}
+
+uint32_t gunkdong_twai_get_rx_missed(uint8_t bus) {
+  return (bus < CAN_BUS_COUNT) ? (s_bus[bus].rx_missed_cnt + s_rx_overflow_cnt) : 0UL;
+}
+
+uint32_t gunkdong_twai_get_err_isr_count() {
+  uint32_t hw_bus_errs = s_twai_err_isr_cnt;
+  for (uint8_t b = 0; b < CAN_BUS_COUNT; ++b) {
+    if (s_bus[b].handle != nullptr) {
+      twai_node_record_t rec;
+      memset(&rec, 0, sizeof(rec));
+      if (twai_node_get_info(s_bus[b].handle, nullptr, &rec) == ESP_OK) {
+        hw_bus_errs += rec.bus_err_num;
+      }
+    }
+  }
+  return hw_bus_errs;
+}
+
+uint16_t gunkdong_peek_vbat_mv() {
+  pinMode(PIN_VBAT_ADC, INPUT_PULLDOWN);
+  delayMicroseconds(15);
+  pinMode(PIN_VBAT_ADC, INPUT);
+  delayMicroseconds(35);
+  const uint32_t pin_mv = (uint32_t)analogReadMilliVolts(PIN_VBAT_ADC);
+  if (pin_mv >= VBAT_ADC_MIN_VALID_MV) {
+    const uint32_t total_r = VBAT_DIV_R_TOP_OHM + VBAT_DIV_R_BOT_OHM;
+    const uint32_t vbat_mv = (pin_mv * total_r + (VBAT_DIV_R_BOT_OHM / 2U)) / VBAT_DIV_R_BOT_OHM;
+    return (vbat_mv > 65535UL) ? 65535U : (uint16_t)vbat_mv;
+  }
+  if (s_can_snoop_vbat_mv != 0 && (uint32_t)(millis() - s_can_snoop_ms) < 30000UL) {
+    return s_can_snoop_vbat_mv;
+  }
+  return 0U;
 }

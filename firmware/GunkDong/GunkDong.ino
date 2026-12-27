@@ -1,31 +1,25 @@
 /*
  * ============================================================================
- *  GunkDong(TM) v1.0 - Dual-CAN (P-Bus + SW-CAN I-Bus) & Optional Dual K-Line
- *  Clean-Room ESP32-C6 USB-C Vehicle Diagnostic & Flashing Firmware
+ *  GunkDong(TM) v2.0 - Dual-CAN (P-Bus + SW-CAN I-Bus), Dual K-Line, BLE 5.0,
+ *  SAE J2534-1/2, Black-Box Power-Loss Session-Hold & Autonomous 9440 Modem
  * ============================================================================
  *  Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  *  All Commercial Rights Reserved.
  *  Firmware License: PolyForm Noncommercial License 1.0.0 (see LICENSE.md)
  *
- *  ARDUINO IDE 2.x TARGET SETTINGS (ZERO EXTERNAL LIBRARIES REQUIRED):
- *    - Core            : esp32 by Espressif Systems v3.3.0+
- *    - Board           : ESP32C6 Dev Module
- *    - USB CDC On Boot : Enabled  (esp32:esp32:esp32c6:CDCOnBoot=cdc)
- *    - Flash Size      : 4MB (32Mb)
+ *  ARDUINO CLI / IDE 2.x TARGET SETTINGS:
+ *    - FQBN : esp32:esp32:esp32c6:CDCOnBoot=enabled,PartitionScheme=huge_app
  *
- *  SIMULTANEOUS HARDWARE INTERFACES:
- *    - TWAI0 (P-Bus)   : 500 kbps HS-CAN (OBD Pins 6 & 14) on GPIO20 TX / GPIO19 RX
- *    - TWAI1 (I-Bus)   : 33.333 / 83.333 kbps SW-CAN (OBD Pin 1) on GPIO18 TX / GPIO14 RX
- *                        + TH8056KDC Mode/12V HVWU on GPIO2 (M0) / GPIO3 (M1)
- *    - Optional K-Line : 2x TI TLIN1027DRQ1 on Serial1 (GPIO16 TX, GPIO17/GPIO1 Pin 7,
- *                        GPIO7/GPIO6 Saab Pin 8) — auto-detected via TX->RX echo
- *    - Status RGB LED  : Onboard WS2812 on GPIO8 via built-in rgbLedWrite()
- *
- *  SEAMLESS 4-PROTOCOL USB AUTO-DETECTOR:
- *    1. COBS_NATIVE    : [0xA5, 'G', 'D', ver, ...] + CRC-16/CCITT (GunkDiag & J2534)
- *    2. ELM327 / STN   : AT... / ST... + STPX / STCSWM / ATKL 7|8|0 (TrionicCANFlasher)
- *    3. GVRET_BINARY   : 0xE7, 0xE7 dual-bus SavvyCAN logger (Bus 0 + Bus 1)
- *    4. SLCAN_ASCII    : S0..S9, O, C, L, t/T/r/R, w, V, N, F (Lawicel / Just4Trionic)
+ *  MULTI-PROTOCOL DISPATCHER (GdActiveMode):
+ *    - GD_MODE_IDLE         : Passive 0x00 TX classifier + Autonomous 9440
+ *    - GD_PROTO_COBS_USB    : Native GunkDiag COBS over USB-C CDC
+ *    - GD_PROTO_COBS_BLE    : Native GunkDiag COBS over BLE 5.0 (2M PHY, 517 MTU)
+ *    - GD_PROTO_J2534       : SAE J2534-1 (04.04) + GM J2534-2 Binary RPC [0xA5, 0x5A]
+ *    - GD_PROTO_SLCAN       : Lawicel SLCAN ASCII
+ *    - GD_PROTO_ELM327      : ELM327 v1.4b + STN1170 (USB or Mobile ELM-BLE 0xFFF0)
+ *    - GD_PROTO_GVRET       : SavvyCAN Dual-Bus GVRET Binary [0xE7, 0xE7]
+ *    - GD_PROTO_KLINE       : Active ISO 9141-2 / ISO 14230 K-Line (Pin 7 / Pin 8)
+ *    - GD_PROTO_PASSTHROUGH : Active Raw CAN Bus Passthrough Streaming
  * ============================================================================
  */
 
@@ -51,21 +45,31 @@
 #include "gunkdong_proto_elm.h"
 #include "gunkdong_proto_gvret.h"
 #include "gunkdong_proto_slcan.h"
+#include "gunkdong_j2534.h"
+#include "gunkdong_ble.h"
+#include "gunkdong_vehicle.h"
+#include "gunkdong_powerloss.h"
+#include "gunkdong_autonomous.h"
+#include "gd_blkx_c6.h"
 
 namespace {
 
 enum HostProtocol : uint8_t {
   PROTO_IDLE_DETECT = 0,
   PROTO_COBS_NATIVE,
+  PROTO_J2534_RPC,
   PROTO_ELM327_STN,
   PROTO_GVRET_BINARY,
   PROTO_SLCAN_ASCII,
 };
 
-HostProtocol      s_active_proto = PROTO_IDLE_DETECT;
-bool              s_was_usb_connected = false;
-uint32_t          s_usb_drop_since_ms = 0;
-volatile bool     s_usb_bus_reset_flag = false;
+static constexpr uint32_t USB_ASCII_IDLE_TIMEOUT_MS = 15000UL;
+
+HostProtocol  s_usb_proto = PROTO_IDLE_DETECT;
+bool          s_was_usb_connected = false;
+uint32_t      s_usb_drop_since_ms = 0;
+uint32_t      s_last_usb_rx_ms = 0;
+volatile bool s_usb_bus_reset_flag = false;
 
 void on_usb_cdc_event(void *handler_args, esp_event_base_t base, int32_t id, void *event_data) {
   (void)handler_args;
@@ -76,29 +80,175 @@ void on_usb_cdc_event(void *handler_args, esp_event_base_t base, int32_t id, voi
   }
 }
 
-// IDLE_DETECT staging buffer
-uint8_t  s_detect_buf[256];
+uint8_t  s_detect_buf[280];
 size_t   s_detect_len = 0;
 uint32_t s_detect_first_ms = 0;
+volatile uint32_t s_loop_max_us = 0;
 
-void switch_to_protocol(HostProtocol next_proto) {
-  if (s_active_proto == next_proto) {
+// 3.0-second hardware BOOT button (GPIO9) Factory Reset state
+static constexpr uint32_t FRESET_BOOT_ARM_HIGH_MS = 500UL;
+static constexpr uint32_t FRESET_WARN_START_MS    = 500UL;
+static constexpr uint32_t FRESET_TRIGGER_HOLD_MS  = 3000UL;
+static constexpr uint32_t FRESET_RELEASE_HIGH_MS  = 60UL;
+
+bool     s_freset_armed              = false;
+uint32_t s_freset_boot_high_since_ms = 0U;
+uint32_t s_freset_hold_since_ms      = 0U;
+bool     s_freset_led_overridden     = false;
+
+void service_factory_reset_button() {
+  const uint32_t now_ms = millis();
+  const uint32_t nz_now = (now_ms != 0U) ? now_ms : 1U;
+  const int btn_level = digitalRead(PIN_FACTORY_RESET_BTN);
+
+  // Boot-Arming Guard: require continuous HIGH for >= 500 ms after boot before arming
+  if (!s_freset_armed) {
+    if (btn_level == HIGH) {
+      if (s_freset_boot_high_since_ms == 0U) {
+        s_freset_boot_high_since_ms = nz_now;
+      } else if ((uint32_t)(now_ms - s_freset_boot_high_since_ms) >= FRESET_BOOT_ARM_HIGH_MS) {
+        s_freset_armed = true;
+      }
+    } else {
+      s_freset_boot_high_since_ms = 0U;
+    }
     return;
   }
-  s_active_proto = next_proto;
+
+  if (btn_level == HIGH) {
+    // Released before 3000 ms -> cancel cleanly and restore normal LED state (zero NVS changes)
+    s_freset_hold_since_ms = 0U;
+    if (s_freset_led_overridden) {
+      s_freset_led_overridden = false;
+      gunkdong_led_set_factory_reset_override(0U, false);
+    }
+    return;
+  }
+
+  // Active-LOW button held down
+  if (s_freset_hold_since_ms == 0U) {
+    s_freset_hold_since_ms = nz_now;
+    return;
+  }
+
+  const uint32_t held_ms = (uint32_t)(now_ms - s_freset_hold_since_ms);
+  if (held_ms < FRESET_WARN_START_MS) {
+    return;
+  }
+
+  if (held_ms < FRESET_TRIGGER_HOLD_MS) {
+    // 500 ms .. 3000 ms: fast unmuted Amber warning blink (100 ms ON / 100 ms OFF) on GPIO8 & GPIO15
+    s_freset_led_overridden = true;
+    const bool amber_on = (((held_ms - FRESET_WARN_START_MS) / 100UL) & 1UL) == 0UL;
+    gunkdong_led_set_factory_reset_override(1U, amber_on);
+    return;
+  }
+
+  // >= 3000 ms continuous hold: execute complete Factory Reset in RAM and NVS
+  s_freset_led_overridden = true;
+  gunkdong_autonomous_factory_reset();
+  gunkdong_led_factory_reset();
+  gunkdong_ble_factory_reset();
+
+  // CRITICAL STRAPPING-PIN REBOOT GUARD:
+  // GPIO9 is the ESP32-C6 ROM Download Mode strapping pin! NEVER call ESP.restart() while GPIO9
+  // is still held LOW. Pulse bright full-visibility Green on GPIO8 ("Factory Reset Complete —
+  // Release BOOT Button") until GPIO9 reads HIGH continuously for >= 60 ms, blank GPIO8, then reboot.
+  uint32_t release_high_since_ms = 0U;
+  while (true) {
+    const uint32_t t_ms = millis();
+    const bool green_on = ((t_ms / 110UL) % 4UL) != 3UL;
+    gunkdong_led_set_factory_reset_override(2U, green_on);
+
+    if (digitalRead(PIN_FACTORY_RESET_BTN) == HIGH) {
+      if (release_high_since_ms == 0U) {
+        release_high_since_ms = (t_ms != 0U) ? t_ms : 1U;
+      } else if ((uint32_t)(t_ms - release_high_since_ms) >= FRESET_RELEASE_HIGH_MS) {
+        break;
+      }
+    } else {
+      release_high_since_ms = 0U;
+    }
+    delay(5);
+  }
+
+  gunkdong_led_set_factory_reset_override(3U, false);
+  delay(40);
+  ESP.restart();
+}
+
+} // namespace
+
+bool gunkdong_is_usb_idle() {
+  return (s_usb_proto == PROTO_IDLE_DETECT) && (s_detect_len == 0U);
+}
+
+uint32_t gunkdong_take_loop_max_us() {
+  const uint32_t v = s_loop_max_us;
+  s_loop_max_us = 0U;
+  return v;
+}
+
+GdActiveMode gunkdong_get_effective_mode() {
+  if (gunkdong_kline_get_active_pin() != 0U) {
+    return GD_PROTO_KLINE;
+  }
+  switch (s_usb_proto) {
+    case PROTO_J2534_RPC:
+      return GD_PROTO_J2534;
+    case PROTO_SLCAN_ASCII:
+      return GD_PROTO_SLCAN;
+    case PROTO_ELM327_STN:
+      return GD_PROTO_ELM327;
+    case PROTO_GVRET_BINARY:
+      return GD_PROTO_GVRET;
+    case PROTO_COBS_NATIVE:
+      return gunkdong_cobs_is_raw_streaming() ? GD_PROTO_PASSTHROUGH : GD_PROTO_COBS_USB;
+    case PROTO_IDLE_DETECT:
+    default:
+      if (gunkdong_ble_is_cobs_active()) {
+        return gunkdong_cobs_is_raw_streaming() ? GD_PROTO_PASSTHROUGH : GD_PROTO_COBS_BLE;
+      }
+      if (gunkdong_ble_is_elm_active()) {
+        return GD_PROTO_ELM327;
+      }
+      return GD_MODE_IDLE;
+  }
+}
+
+namespace {
+
+void sync_mode_to_subsystems() {
+  const GdActiveMode eff = gunkdong_get_effective_mode();
+  gunkdong_led_set_active_mode(eff);
+  gunkdong_led_set_host_linked(eff != GD_MODE_IDLE);
+  gunkdong_autonomous_set_active_mode(eff);
+}
+
+void switch_usb_protocol(HostProtocol next_proto) {
+  if (s_usb_proto == next_proto) {
+    return;
+  }
+  s_usb_proto = next_proto;
   s_detect_len = 0;
-  gunkdong_led_set_host_linked(next_proto != PROTO_IDLE_DETECT);
 
   if (next_proto == PROTO_IDLE_DETECT) {
-    gunkdong_isotp_reset();
-    gunkdong_cobs_reset();
-    gunkdong_gvret_reset();
-    gunkdong_slcan_reset();
-    // Restore default 500k P-Bus + 33.333k Normal I-Bus + sleep K-Line
-    gunkdong_kline_close();
-    gunkdong_twai_reconfig(CAN_BUS_PBUS, PBUS_DEFAULT_BITRATE, false, true);
-    gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, true);
+    gunkdong_elm_set_tx_sink(nullptr);
+    if (!gunkdong_ble_is_cobs_active() && !gunkdong_powerloss_is_armed() &&
+        !gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+      gunkdong_isotp_reset();
+      gunkdong_cobs_reset();
+      gunkdong_j2534_reset();
+      gunkdong_gvret_reset();
+      gunkdong_slcan_reset();
+      gunkdong_kline_close();
+      gunkdong_twai_reconfig(CAN_BUS_PBUS, PBUS_DEFAULT_BITRATE, false, true);
+      gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, true);
+    }
+  } else if (next_proto == PROTO_ELM327_STN) {
+    gunkdong_elm_set_tx_sink(nullptr); // Route ELM output to USB Serial
   }
+  sync_mode_to_subsystems();
 }
 
 bool is_slcan_lead_char(char c) {
@@ -115,10 +265,10 @@ void feed_idle_detector(uint8_t b) {
   }
 
   // 1. Immediate GVRET 0xE7, 0xE7 detection
-  if (b == 0xE7U) {
+  if (b == 0xE7U && s_detect_len <= 1U) {
     if (s_detect_len == 1U && s_detect_buf[0] == 0xE7U) {
       gunkdong_gvret_reset();
-      switch_to_protocol(PROTO_GVRET_BINARY);
+      switch_usb_protocol(PROTO_GVRET_BINARY);
       return;
     }
     if (s_detect_len == 0U) {
@@ -128,7 +278,7 @@ void feed_idle_detector(uint8_t b) {
     }
   }
 
-  // Ignore leading 0x00 COBS delimiter or leading '\n' when detect buffer is empty
+  // Ignore leading 0x00 COBS delimiter or '\n' when detect buffer is empty
   if (s_detect_len == 0U && (b == 0x00U || b == '\n')) {
     return;
   }
@@ -144,7 +294,35 @@ void feed_idle_detector(uint8_t b) {
     return;
   }
 
-  // 2. Check COBS_NATIVE frame delimiter (0x00) with [code, 0xA5, 'G', 'D'] signature
+  // 2. Check SAE J2534 Binary RPC [0xA5, 0x5A, op, seq, len_lo, len_hi, payload..., crc16]
+  if (s_detect_len >= 2U &&
+      s_detect_buf[0] == GD_J2534_MAGIC0 &&
+      s_detect_buf[1] == GD_J2534_MAGIC1) {
+    if (s_detect_len >= sizeof(GdJ2534Hdr)) {
+      GdJ2534Hdr jh;
+      memcpy(&jh, s_detect_buf, sizeof(jh));
+      const size_t expected = sizeof(GdJ2534Hdr) + jh.payload_len + sizeof(uint16_t);
+      if (expected > sizeof(s_detect_buf)) {
+        // Large first packet: switch to J2534 and feed buffered bytes directly
+        gunkdong_j2534_reset();
+        const size_t buffered = s_detect_len;
+        switch_usb_protocol(PROTO_J2534_RPC);
+        for (size_t i = 0; i < buffered; ++i) {
+          gunkdong_j2534_feed_byte(s_detect_buf[i]);
+        }
+        return;
+      }
+      if (s_detect_len == expected) {
+        gunkdong_j2534_reset();
+        switch_usb_protocol(PROTO_J2534_RPC);
+        gunkdong_j2534_process_packet(s_detect_buf, expected);
+        return;
+      }
+    }
+    return;
+  }
+
+  // 3. Check COBS_NATIVE frame delimiter (0x00) with [code, 0xA5, 'G', 'D'] signature
   if (b == 0x00U) {
     const size_t enc_len = s_detect_len - 1U;
     if (enc_len >= 10U &&
@@ -152,15 +330,15 @@ void feed_idle_detector(uint8_t b) {
         s_detect_buf[2] == GD_COBS_MAGIC1 &&
         s_detect_buf[3] == GD_COBS_MAGIC2) {
       gunkdong_cobs_reset();
-      switch_to_protocol(PROTO_COBS_NATIVE);
-      gunkdong_cobs_process_encoded_frame(s_detect_buf, enc_len);
+      switch_usb_protocol(PROTO_COBS_NATIVE);
+      gunkdong_cobs_process_encoded_frame(s_detect_buf, enc_len, GD_COBS_SINK_USB);
       return;
     }
     s_detect_len = 0;
     return;
   }
 
-  // If accumulating a COBS frame (bytes [1..3] match 0xA5, 'G', 'D'), wait for 0x00
+  // Wait for 0x00 if accumulating a COBS frame
   if (s_detect_len >= 4U &&
       s_detect_buf[1] == GD_COBS_MAGIC0 &&
       s_detect_buf[2] == GD_COBS_MAGIC1 &&
@@ -168,7 +346,7 @@ void feed_idle_detector(uint8_t b) {
     return;
   }
 
-  // 3. Check '\r'-terminated ASCII command (ELM327/STN vs SLCAN)
+  // 4. Check '\r'-terminated ASCII command (ELM327/STN vs SLCAN)
   if (b == '\r') {
     char ascii_line[128];
     size_t alen = 0;
@@ -191,15 +369,16 @@ void feed_idle_detector(uint8_t b) {
     const char u1 = (trim[1] >= 'a' && trim[1] <= 'z') ? (char)(trim[1] - 32) : trim[1];
 
     if ((u0 == 'A' && u1 == 'T') || (u0 == 'S' && u1 == 'T')) {
+      gunkdong_elm_set_tx_sink(nullptr);
       gunkdong_elm_reset(false);
-      switch_to_protocol(PROTO_ELM327_STN);
+      switch_usb_protocol(PROTO_ELM327_STN);
       gunkdong_elm_execute_line(trim);
       return;
     }
 
     if (is_slcan_lead_char(trim[0])) {
       gunkdong_slcan_reset();
-      switch_to_protocol(PROTO_SLCAN_ASCII);
+      switch_usb_protocol(PROTO_SLCAN_ASCII);
       gunkdong_slcan_process_line(trim);
       return;
     }
@@ -207,23 +386,42 @@ void feed_idle_detector(uint8_t b) {
 }
 
 void process_usb_rx() {
-  int budget = 512;
+  int budget = 1024;
   while (budget-- > 0 && Serial.available() > 0) {
     const uint8_t b = (uint8_t)Serial.read();
+    const uint32_t now_rx = millis();
+    s_last_usb_rx_ms = (now_rx != 0U) ? now_rx : 1U;
 
-    switch (s_active_proto) {
-      case PROTO_IDLE_DETECT: {
+    switch (s_usb_proto) {
+      case PROTO_IDLE_DETECT:
         feed_idle_detector(b);
         break;
-      }
 
       case PROTO_COBS_NATIVE: {
-        if (gunkdong_cobs_feed_byte(b)) {
-          switch_to_protocol(PROTO_ELM327_STN);
-          gunkdong_elm_reset(true); // Execute "\rATZ\r" hot-switch
+        if (gunkdong_cobs_feed_byte(b, GD_COBS_SINK_USB)) {
+          switch_usb_protocol(PROTO_ELM327_STN);
+          gunkdong_elm_reset(true);
+        } else {
+          uint8_t replay[64];
+          size_t replay_len = 0;
+          if (gunkdong_cobs_take_idle_handoff(replay, &replay_len, sizeof(replay))) {
+            switch_usb_protocol(PROTO_IDLE_DETECT);
+            for (size_t i = 0; i < replay_len; ++i) {
+              feed_idle_detector(replay[i]);
+            }
+          }
         }
         break;
       }
+
+      case PROTO_J2534_RPC:
+        if (gunkdong_j2534_feed_byte(b)) {
+          switch_usb_protocol(PROTO_ELM327_STN);
+          gunkdong_elm_reset(true);
+        } else if (gunkdong_j2534_take_close_to_idle()) {
+          switch_usb_protocol(PROTO_IDLE_DETECT);
+        }
+        break;
 
       case PROTO_ELM327_STN: {
         uint8_t cobs_pkt[128];
@@ -231,33 +429,33 @@ void process_usb_rx() {
         const ElmEscape esc = gunkdong_elm_feed_byte(b, cobs_pkt, &cobs_len, sizeof(cobs_pkt));
         if (esc == ELM_ESC_GVRET) {
           gunkdong_gvret_reset();
-          switch_to_protocol(PROTO_GVRET_BINARY);
+          switch_usb_protocol(PROTO_GVRET_BINARY);
         } else if (esc == ELM_ESC_COBS && cobs_len > 0) {
           gunkdong_cobs_reset();
-          switch_to_protocol(PROTO_COBS_NATIVE);
-          gunkdong_cobs_process_encoded_frame(cobs_pkt, cobs_len);
+          switch_usb_protocol(PROTO_COBS_NATIVE);
+          gunkdong_cobs_process_encoded_frame(cobs_pkt, cobs_len, GD_COBS_SINK_USB);
         }
         break;
       }
 
-      case PROTO_GVRET_BINARY: {
+      case PROTO_GVRET_BINARY:
         if (gunkdong_gvret_feed_byte(b)) {
-          switch_to_protocol(PROTO_ELM327_STN);
-          gunkdong_elm_reset(true); // Execute "\rATZ\r" hot-switch
+          switch_usb_protocol(PROTO_ELM327_STN);
+          gunkdong_elm_reset(true);
         }
         break;
-      }
 
       case PROTO_SLCAN_ASCII: {
         char elm_line[64] = {0};
         const SlcanEscape esc = gunkdong_slcan_feed_byte(b, elm_line, sizeof(elm_line));
         if (esc == SLCAN_ESC_ELM327) {
+          gunkdong_elm_set_tx_sink(nullptr);
           gunkdong_elm_reset(false);
-          switch_to_protocol(PROTO_ELM327_STN);
+          switch_usb_protocol(PROTO_ELM327_STN);
           gunkdong_elm_execute_line(elm_line);
         } else if (esc == SLCAN_ESC_GVRET) {
           gunkdong_gvret_reset();
-          switch_to_protocol(PROTO_GVRET_BINARY);
+          switch_usb_protocol(PROTO_GVRET_BINARY);
         }
         break;
       }
@@ -265,15 +463,45 @@ void process_usb_rx() {
   }
 }
 
+void process_ble_rx() {
+  // 1. Native GunkDiag COBS over BLE 5.0 (primary wireless handheld / mobile app link)
+  int budget = 4096;
+  while (budget-- > 0 && gunkdong_ble_cobs_available() > 0) {
+    const int ch = gunkdong_ble_cobs_read();
+    if (ch >= 0) {
+      gunkdong_cobs_feed_byte((uint8_t)ch, GD_COBS_SINK_BLE);
+    }
+  }
+
+  // 2. Toggleable Mobile ELM-BLE (0xFFF0) when no USB protocol or BLE COBS session is active
+  if (s_usb_proto == PROTO_IDLE_DETECT && !gunkdong_ble_is_cobs_active() &&
+      gunkdong_ble_elm_available() > 0) {
+    gunkdong_elm_set_tx_sink(gunkdong_ble_elm_write);
+    int ebudget = 256;
+    while (ebudget-- > 0 && gunkdong_ble_elm_available() > 0) {
+      const int ch = gunkdong_ble_elm_read();
+      if (ch >= 0) {
+        (void)gunkdong_elm_feed_byte((uint8_t)ch, nullptr, nullptr, 0);
+      }
+    }
+  }
+}
+
 void route_incoming_can_frames() {
-  // In ELM327 synchronous query mode, execute_can_exchange drains frames directly;
-  // here in main loop we route frames for active streaming / async protocols.
   GunkCanMsg msg;
   int budget = 128;
   while (budget-- > 0 && gunkdong_twai_rx_pop(msg)) {
-    switch (s_active_proto) {
+    // Always feed passive classifier, diagnostic auto-pause sniffer, and power-loss tracker
+    gunkdong_vehicle_on_can_rx(msg);
+    gunkdong_autonomous_on_can_rx(msg);
+    gunkdong_powerloss_on_can_rx(msg);
+
+    switch (s_usb_proto) {
       case PROTO_COBS_NATIVE:
         gunkdong_cobs_on_can_rx(msg);
+        break;
+      case PROTO_J2534_RPC:
+        gunkdong_j2534_on_can_rx(msg);
         break;
       case PROTO_GVRET_BINARY:
         gunkdong_gvret_on_can_rx(msg);
@@ -286,22 +514,37 @@ void route_incoming_can_frames() {
         break;
       case PROTO_IDLE_DETECT:
       default:
+        if (gunkdong_ble_is_cobs_active()) {
+          gunkdong_cobs_on_can_rx(msg);
+        } else if (gunkdong_ble_is_elm_active()) {
+          gunkdong_elm_on_can_rx(msg);
+        }
         break;
     }
   }
 }
 
+bool hal_blkx_can_send(uint8_t bus, uint32_t can_id, const uint8_t *data, uint8_t dlc) {
+  return gunkdong_twai_tx(bus, can_id, false, false, data, dlc, 20);
+}
+
+uint16_t hal_blkx_vbat_mv() {
+  bool adc_pop = false;
+  const uint16_t mv = gunkdong_read_vbat_mv(&adc_pop);
+  return adc_pop ? mv : 0U;
+}
+
 } // namespace
 
 void setup() {
-  // Silence all ESP-IDF log output so zero debug printf noise ever touches USB Serial!
+  // Silence ESP-IDF log output so zero debug printf noise ever touches USB Serial!
   esp_log_level_set("*", ESP_LOG_NONE);
 
-  // 1. Glitch-free K-Line boot initialization FIRST (holds EN7=LOW & EN8=LOW, TX=HIGH)
+  // 1. Glitch-free Dual K-Line boot init FIRST (holds EN7=LOW & EN8=LOW, TX=HIGH)
   gunkdong_kline_boot_init();
+  pinMode(PIN_FACTORY_RESET_BTN, INPUT_PULLUP);
 
   // 2. Configure ESP32-C6 Hardware USB Serial/JTAG CDC with 8 KB non-blocking buffers
-  //    Light/deep sleep remain permanently disabled so USB PHY never drops.
   Serial.setRxBufferSize(8192);
   Serial.setTxBufferSize(8192);
   Serial.setDebugOutput(false);
@@ -309,10 +552,10 @@ void setup() {
   Serial.setTxTimeoutMs(0);
   Serial.onEvent(ARDUINO_HW_CDC_BUS_RESET_EVENT, on_usb_cdc_event);
 
-  // 3. Initialize onboard GPIO8 WS2812 RGB status LED (Deep Blue = Idle/Detecting)
+  // 3. Initialize Custom Idle/Protocol WS2812 RGB LED ("gd_led" NVS)
   gunkdong_led_init();
 
-  // 4. Verify EFUSE_BLK3 attestation record (100% of features remain active on DIY builds)
+  // 4. Verify EFUSE_BLK3 attestation record
   gunkdong_attest_init();
 
   // 5. Start simultaneous Dual On-Chip TWAI controllers (TWAI0 500k P-Bus + TWAI1 33.3k I-Bus)
@@ -320,52 +563,126 @@ void setup() {
     gunkdong_led_pulse_error(1000);
   }
 
-  // 6. Initialize protocol & ISO-TP engines
+  // 6. Initialize Passive Vehicle Classifier, Power-Loss Guardian, Autonomous 9440 & BLE 5.0
+  gunkdong_vehicle_init();
   gunkdong_isotp_init();
+  gunkdong_powerloss_init();
+  gunkdong_autonomous_init();
   gunkdong_cobs_init();
+  gunkdong_j2534_init();
   gunkdong_elm_init();
   gunkdong_gvret_init();
   gunkdong_slcan_init();
+  gunkdong_ble_init();
+
+  GdBlkxC6Hal blkx_hal = {};
+  blkx_hal.canSend      = hal_blkx_can_send;
+  blkx_hal.hostSend     = gunkdong_cobs_send_packet;
+  blkx_hal.hostLinkUp   = gunkdong_cobs_is_host_link_up;
+  blkx_hal.vbatMv       = hal_blkx_vbat_mv;
+  blkx_hal.twaiRxMissed = gunkdong_twai_get_rx_missed;
+  gdBlkxC6Begin(blkx_hal, 41248U);
 
   s_was_usb_connected = Serial.isConnected();
+  sync_mode_to_subsystems();
 }
 
 void loop() {
-  // Handle genuine USB bus resets or sustained (>400 ms debounced) USB host disconnect
-  // while ignoring transient 2-10 ms HWCDC SOF watchdog flaps mid-transfer.
+  const uint32_t loop_t0_us = (uint32_t)esp_timer_get_time();
+  // Instant USB disconnect catch for Black-Box Power-Loss Engine + protocol reset
   if (s_usb_bus_reset_flag) {
     s_usb_bus_reset_flag = false;
     s_was_usb_connected = false;
     s_usb_drop_since_ms = 0;
-    switch_to_protocol(PROTO_IDLE_DETECT);
+    if (!gunkdong_ble_is_cobs_active()) {
+      gunkdong_powerloss_on_host_disconnect();
+      gdBlkxC6OnHostLinkChange(false);
+    }
+    switch_usb_protocol(PROTO_IDLE_DETECT);
   } else {
     const bool usb_connected = Serial.isConnected();
     if (usb_connected) {
       s_was_usb_connected = true;
       s_usb_drop_since_ms = 0;
     } else if (s_was_usb_connected) {
+      // If a flash/write job is armed, catch VBUS drop immediately!
+      if (gunkdong_powerloss_is_armed() && !gunkdong_ble_is_cobs_active()) {
+        gunkdong_powerloss_on_host_disconnect();
+      }
       const uint32_t now_ms = millis();
-      if (s_usb_drop_since_ms == 0) {
-        s_usb_drop_since_ms = (now_ms == 0) ? 1U : now_ms;
-      } else if ((uint32_t)(now_ms - s_usb_drop_since_ms) >= 400U) {
+      if (s_usb_drop_since_ms == 0U) {
+        s_usb_drop_since_ms = (now_ms == 0U) ? 1U : now_ms;
+      } else if ((uint32_t)(now_ms - s_usb_drop_since_ms) >= 350U) {
         s_was_usb_connected = false;
-        s_usb_drop_since_ms = 0;
-        switch_to_protocol(PROTO_IDLE_DETECT);
+        s_usb_drop_since_ms = 0U;
+        switch_usb_protocol(PROTO_IDLE_DETECT);
       }
     }
   }
 
-  // Service Dual TWAI controllers, USB RX parser, CAN frame router, and active protocol timers
   gunkdong_twai_service();
   process_usb_rx();
+  // Release bench PC-USB stray ASCII latch (15 s) or unplugged USB-C OTG COBS latch (5 s)
+  if ((s_usb_proto == PROTO_ELM327_STN || s_usb_proto == PROTO_SLCAN_ASCII) &&
+      s_last_usb_rx_ms != 0U &&
+      (uint32_t)(millis() - s_last_usb_rx_ms) > USB_ASCII_IDLE_TIMEOUT_MS) {
+    switch_usb_protocol(PROTO_IDLE_DETECT);
+  } else if (s_usb_proto == PROTO_COBS_NATIVE && !gunkdong_powerloss_is_armed() &&
+             s_last_usb_rx_ms != 0U &&
+             (uint32_t)(millis() - s_last_usb_rx_ms) > (Serial.isConnected() ? 5000UL : 1200UL)) {
+    s_was_usb_connected = false;
+    s_usb_drop_since_ms = 0U;
+    switch_usb_protocol(PROTO_IDLE_DETECT);
+  }
+  { // gunkdong_ble_pre_rx_tick: flush pending ELM->COBS handover disconnects before ELM TX
+    const bool pre_awake = gunkdong_vehicle_is_bus_awake() ||
+                           gdBlkxC6OwnsBus(CAN_BUS_PBUS) || gdBlkxC6OwnsBus(CAN_BUS_IBUS);
+    const bool pre_ascii = (s_last_usb_rx_ms != 0U) &&
+                           ((uint32_t)(millis() - s_last_usb_rx_ms) <= USB_ASCII_IDLE_TIMEOUT_MS);
+    const bool pre_usb = (s_usb_proto == PROTO_COBS_NATIVE ||
+                          s_usb_proto == PROTO_J2534_RPC   ||
+                          s_usb_proto == PROTO_GVRET_BINARY) ||
+                         (s_usb_proto != PROTO_IDLE_DETECT && gunkdong_kline_get_active_pin() != 0U) ||
+                         ((s_usb_proto == PROTO_ELM327_STN || s_usb_proto == PROTO_SLCAN_ASCII) && pre_ascii);
+    gunkdong_ble_service(pre_awake, pre_usb);
+  }
+  process_ble_rx();
   route_incoming_can_frames();
 
-  if (s_active_proto == PROTO_COBS_NATIVE) {
+  if (s_usb_proto == PROTO_COBS_NATIVE || gunkdong_ble_is_cobs_active()) {
     gunkdong_cobs_service();
-  } else if (s_active_proto == PROTO_ELM327_STN) {
+  } else if (s_usb_proto == PROTO_J2534_RPC) {
+    gunkdong_j2534_service();
+  } else if (s_usb_proto == PROTO_ELM327_STN || gunkdong_ble_is_elm_active()) {
     gunkdong_elm_service();
   }
 
-  // Update subtle GPIO8 WS2812 RGB status LED
+  gunkdong_vehicle_service();
+  gunkdong_powerloss_service();
+  gunkdong_autonomous_service();
+  const bool bus_awake = gunkdong_vehicle_is_bus_awake() ||
+                         gdBlkxC6OwnsBus(CAN_BUS_PBUS) || gdBlkxC6OwnsBus(CAN_BUS_IBUS);
+  const bool usb_ascii_active = (s_last_usb_rx_ms != 0U) &&
+                                ((uint32_t)(millis() - s_last_usb_rx_ms) <= USB_ASCII_IDLE_TIMEOUT_MS);
+  const bool usb_host_active =
+      (s_usb_proto == PROTO_COBS_NATIVE ||
+       s_usb_proto == PROTO_J2534_RPC   ||
+       s_usb_proto == PROTO_GVRET_BINARY) ||
+      (s_usb_proto != PROTO_IDLE_DETECT && gunkdong_kline_get_active_pin() != 0U) ||
+      ((s_usb_proto == PROTO_ELM327_STN || s_usb_proto == PROTO_SLCAN_ASCII) && usb_ascii_active);
+  gunkdong_ble_service(bus_awake, usb_host_active);
+
+  sync_mode_to_subsystems();
+  gunkdong_led_set_bus_awake(bus_awake);
+  service_factory_reset_button();
   gunkdong_led_service();
+  const uint32_t loop_dt_us = (uint32_t)esp_timer_get_time() - loop_t0_us;
+  if (loop_dt_us > s_loop_max_us) {
+    s_loop_max_us = loop_dt_us;
+  }
+  // idle_ble_cpu_yield: yield 1 tick when idle so single-core C6 BLE handshake has zero contention
+  if (!usb_host_active && !gunkdong_ble_is_cobs_active() && Serial.available() == 0 &&
+      gunkdong_ble_cobs_available() == 0 && gunkdong_ble_elm_available() == 0) {
+    delay(1);
+  }
 }

@@ -1,26 +1,38 @@
 /*
- * GunkDong(TM) v1.0 - Onboard WS2812 RGB Status LED Driver (GPIO8)
+ * GunkDong(TM) v2.0 - Custom Idle (PULSING / STATIC) & Per-Protocol RGB LED Engine
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
- *
- * Uses Arduino-ESP32 built-in rgbLedWrite() — zero external libraries!
- * Subtle dimmed automotive palette:
- *   - Deep Blue     : Idle / Auto-Detecting host protocol
- *   - Saab Green    : Host Linked (COBS / ELM327 / GVRET / SLCAN)
- *   - Cyan Pulse    : CAN TX/RX activity (TWAI0 P-Bus or TWAI1 I-Bus)
- *   - Magenta Pulse : K-Line TX/RX activity (OBD Pin 7 or Saab Pin 8)
- *   - Amber         : 12V High-Voltage Wake-Up (HVWU) active on TH8056KDC
- *   - Red           : CAN Bus-Off / Bus Error indicator
  */
 #pragma once
 
 #include <Arduino.h>
 #include <stdint.h>
+#include "gunkdong_cobs_proto.h"
 
-void gunkdong_led_init();
-void gunkdong_led_set_host_linked(bool linked);
-void gunkdong_led_set_hvwu(bool active);
-void gunkdong_led_pulse_can();
-void gunkdong_led_pulse_kline();
-void gunkdong_led_pulse_error(uint32_t hold_ms = 250);
-void gunkdong_led_service();
+void     gunkdong_led_init();
+void     gunkdong_led_get_config(GdLedConfig &out_cfg);
+void     gunkdong_led_set_config(const GdLedConfig &cfg, bool save_nvs = true);
+void     gunkdong_led_reset_defaults(bool save_nvs = true);
+void     gunkdong_led_factory_reset();
+void     gunkdong_led_set_factory_reset_override(uint8_t mode, bool phase_on);
+void     gunkdong_led_set_preview(uint32_t rgb24, uint16_t hold_ms);
+
+void     gunkdong_led_set_active_mode(GdActiveMode mode);
+void     gunkdong_led_set_host_linked(bool linked);
+void     gunkdong_led_set_bus_awake(bool awake);
+void     gunkdong_led_set_powerloss_hold(bool holding);
+void     gunkdong_led_set_comfort_flash_phase(bool phase_on);
+void     gunkdong_led_set_hvwu(bool active);
+void     gunkdong_led_pulse_can();
+void     gunkdong_led_pulse_kline();
+// ~90 ms Blue (proto_rgb[1]) flash on any BLE RX/TX packet (FLASH ON TX/RX BLE LED mode)
+void     gunkdong_led_pulse_ble();
+// BLE client link state + whether a wired USB-C host protocol currently owns the modem
+void     gunkdong_led_set_ble_unpaired(bool unpaired_waiting);
+void     gunkdong_led_set_ble_paired_waiting(bool paired_waiting);
+void     gunkdong_led_set_ble_advertising(bool radio_advertising);
+void     gunkdong_led_set_ble_state(bool any_ble_client_connected, bool usb_active);
+void     gunkdong_led_pulse_error(uint32_t hold_ms = 250);
+
+uint32_t gunkdong_led_get_current_rgb();
+void     gunkdong_led_service();

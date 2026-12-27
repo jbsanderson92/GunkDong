@@ -21,6 +21,7 @@ enum ElmEscape : uint8_t {
 
 void gunkdong_elm_init();
 void gunkdong_elm_reset(bool send_banner = false);
+void gunkdong_elm_set_tx_sink(void (*sink_fn)(const uint8_t *data, size_t len));
 
 ElmEscape gunkdong_elm_feed_byte(uint8_t b,
                                  uint8_t *out_cobs_frame = nullptr,

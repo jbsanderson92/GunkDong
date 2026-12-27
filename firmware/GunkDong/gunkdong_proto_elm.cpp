@@ -8,6 +8,7 @@
 #include "gunkdong_attest.h"
 #include "gunkdong_isotp.h"
 #include "gunkdong_kline.h"
+#include "gunkdong_vehicle.h"
 #include "gunkdong_cobs_proto.h"
 #include <string.h>
 #include <stdio.h>
@@ -16,7 +17,9 @@
 namespace {
 
 // Buffer sized for 4,095-byte STPX burst flash payloads (8,192+ ASCII hex chars)
-static constexpr size_t ELM_LINE_BUF_SIZE = 8400U;
+static constexpr size_t   ELM_LINE_BUF_SIZE      = 8400U;
+static constexpr size_t   ELM_TX_BATCH_SIZE      = 512U;
+static constexpr uint32_t ELM_SEARCH_CAN_CAP_MS  = 265UL; // >= 250 ms TWAI self-recovery, <= 600 ms total
 
 enum ElmProto : uint8_t {
   EP_AUTO         = 0,
@@ -44,6 +47,7 @@ struct StpxPending {
 char     s_line[ELM_LINE_BUF_SIZE];
 size_t   s_line_len = 0;
 char     s_last_cmd[128] = {0};
+bool     s_prev_was_cr = false;
 
 // Cross-protocol escape trackers
 bool     s_prev_e7 = false;
@@ -52,49 +56,50 @@ size_t   s_cobs_probe_len = 0;
 bool     s_in_cobs_probe  = false;
 
 // ELM / STN formatting & bus state
-bool     s_echo        = true;
-bool     s_linefeed    = false;
-bool     s_spaces      = true;
-bool     s_headers     = false;
-bool     s_caf         = true;
-bool     s_cfc         = true;
-bool     s_dlc_show    = false;
-bool     s_wait_resp   = true;
-bool     s_monitor_all = false;
-uint8_t  s_adaptive_tm = 1;
-uint32_t s_timeout_ms  = 200;
+bool     s_echo              = true;
+bool     s_linefeed          = false;
+bool     s_spaces            = true;
+bool     s_headers           = false;
+bool     s_caf               = true;
+bool     s_cfc               = true;
+bool     s_dlc_show          = false;
+bool     s_wait_resp         = true;
+bool     s_monitor_all       = false;
+uint8_t  s_adaptive_tm       = 1;
+uint32_t s_timeout_ms        = 200;
 
-ElmProto s_proto       = EP_CAN11_500K;
-uint8_t  s_can_bus     = CAN_BUS_PBUS;
-bool     s_can_ext     = false;
-bool     s_raw_can_stn = false; // STP 31 / 32 / 61 / 62 ISO 11898 raw mode
+ElmProto s_proto             = EP_CAN11_500K;
+bool     s_proto_auto        = false;
+bool     s_auto_proto_locked = false;
+uint8_t  s_can_bus           = CAN_BUS_PBUS;
+bool     s_can_ext           = false;
+bool     s_raw_can_stn       = false; // STP 31 / 32 / 61 / 62 ISO 11898 raw mode
 
-uint32_t s_tx_id       = 0x7DFU;
-bool     s_tx_id_custom = false;
-uint32_t s_rx_id       = 0x7E8U;
-uint32_t s_rx_mask     = 0x7F8U;
-bool     s_rx_custom   = false;
+uint32_t s_tx_id             = 0x7DFU;
+bool     s_tx_id_custom      = false;
+uint32_t s_rx_id             = 0x7E8U;
+uint32_t s_rx_mask           = 0x7F8U;
+bool     s_rx_custom         = false;
 
-uint32_t s_fc_id       = 0;
-uint8_t  s_fc_mode     = 0;
-uint8_t  s_fc_data[8]  = {0x30, 0x00, 0x00, 0, 0, 0, 0, 0};
-uint8_t  s_fc_data_len = 0;
+uint32_t s_fc_id             = 0;
+uint8_t  s_fc_mode           = 0;
+uint8_t  s_fc_data[8]        = {0x30, 0x00, 0x00, 0, 0, 0, 0, 0};
+uint8_t  s_fc_data_len       = 0;
 
 // K-Line ELM state
-uint8_t  s_kline_pin   = 7U;      // Default OBD Pin 7; ATKL 8 selects Saab Pin 8; ATKL 0 disables
-uint32_t s_kline_baud  = 10400UL;
-uint8_t  s_kline_iia   = 0x33U;
-uint8_t  s_kline_hdr[3] = {0x68U, 0x6AU, 0xF1U};
-bool     s_kline_hdr_custom = false;
-uint8_t  s_kline_wm[16] = {0};
-uint8_t  s_kline_wm_len = 0;
-bool     s_kline_inited = false;
+uint8_t  s_kline_pin         = 7U;      // Default OBD Pin 7; ATKL 8 selects Saab Pin 8; ATKL 0 disables
+uint32_t s_kline_baud        = 10400UL;
+uint8_t  s_kline_iia         = 0x33U;
+uint8_t  s_kline_hdr[3]      = {0x68U, 0x6AU, 0xF1U};
+bool     s_kline_hdr_custom  = false;
+uint8_t  s_kline_wm[16]      = {0};
+uint8_t  s_kline_wm_len      = 0;
+bool     s_kline_inited      = false;
 
 StpxPending s_stpx = {false, false, 0, false, 0, 0, -1};
 
 // Pending STBR software baud handshake confirmation state
 bool     s_stbr_wait_cr = false;
-uint32_t s_stbr_deadline_ms = 0;
 
 // Local RX queue for synchronous ELM queries & monitor mode
 static constexpr uint8_t LOCAL_CAN_Q = 64;
@@ -124,15 +129,56 @@ void clear_local_can() {
   s_can_q_tail = s_can_q_head;
 }
 
+void (*s_tx_sink)(const uint8_t *data, size_t len) = nullptr;
+uint8_t s_tx_batch[ELM_TX_BATCH_SIZE];
+size_t  s_tx_batch_len = 0U;
+
+void elm_flush_tx() {
+  if (s_tx_batch_len == 0U) return;
+  const size_t n = s_tx_batch_len;
+  s_tx_batch_len = 0U;
+  if (s_tx_sink != nullptr) {
+    s_tx_sink(s_tx_batch, n);
+  } else {
+    Serial.write(s_tx_batch, n);
+  }
+}
+
+void elm_raw_write(const uint8_t *buf, size_t len) {
+  if (buf == nullptr || len == 0U) return;
+  if (s_tx_sink == nullptr) {
+    Serial.write(buf, len);
+    return;
+  }
+  // Batch BLE ELM327 characters into contiguous GATT notifications so responses
+  // including the trailing "\r>" prompt are never dropped by rapid 1-byte notifies.
+  size_t off = 0U;
+  while (off < len) {
+    const size_t space = ELM_TX_BATCH_SIZE - s_tx_batch_len;
+    const size_t chunk = ((len - off) < space) ? (len - off) : space;
+    memcpy(&s_tx_batch[s_tx_batch_len], &buf[off], chunk);
+    s_tx_batch_len += chunk;
+    off += chunk;
+    if (s_tx_batch_len >= ELM_TX_BATCH_SIZE) {
+      elm_flush_tx();
+    }
+  }
+}
+
+void elm_raw_putc(char c) {
+  const uint8_t b = (uint8_t)c;
+  elm_raw_write(&b, 1U);
+}
+
 void write_eol() {
-  Serial.write('\r');
+  elm_raw_putc('\r');
   if (s_linefeed) {
-    Serial.write('\n');
+    elm_raw_putc('\n');
   }
 }
 
 void write_str(const char *s) {
-  Serial.write((const uint8_t *)s, strlen(s));
+  elm_raw_write((const uint8_t *)s, strlen(s));
 }
 
 void write_line(const char *s) {
@@ -142,7 +188,8 @@ void write_line(const char *s) {
 
 void write_prompt() {
   write_eol();
-  Serial.write('>');
+  elm_raw_putc('>');
+  elm_flush_tx();
 }
 
 int hex_nibble(char c) {
@@ -150,6 +197,14 @@ int hex_nibble(char c) {
   if (c >= 'A' && c <= 'F') return c - 'A' + 10;
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
   return -1;
+}
+
+bool is_all_hex_chars(const char *s, size_t expected_len) {
+  if (s == nullptr || strlen(s) != expected_len) return false;
+  for (size_t i = 0; i < expected_len; ++i) {
+    if (hex_nibble(s[i]) < 0) return false;
+  }
+  return true;
 }
 
 size_t parse_hex_bytes(const char *src, uint8_t *dst, size_t max_bytes) {
@@ -169,6 +224,49 @@ size_t parse_hex_bytes(const char *src, uint8_t *dst, size_t max_bytes) {
     }
   }
   if (hi >= 0) return 0; // Odd number of hex digits
+  return count;
+}
+
+// Parses standard ELM327 hex requests AND ELM327 v1.3+ trailing single-digit response-count
+// optimization used by Car Scanner (e.g. "01001", "01 0C 1", "2212341" -> resp_limit = 1).
+size_t parse_obd_hex_with_resp_limit(const char *src, uint8_t *dst, size_t max_bytes,
+                                     bool allow_odd_resp_digit, int &out_resp_limit) {
+  out_resp_limit = -1;
+  size_t nib_cnt = 0;
+  for (size_t i = 0; src[i] != '\0'; ++i) {
+    const char c = src[i];
+    if (c == ' ' || c == '\t') continue;
+    if (hex_nibble(c) < 0) return 0;
+    nib_cnt++;
+  }
+  if (nib_cnt < 2U) return 0;
+
+  const bool has_resp_digit = ((nib_cnt & 1U) != 0U);
+  if (has_resp_digit && (!allow_odd_resp_digit || nib_cnt > 17U)) {
+    return 0;
+  }
+  const size_t data_nibs = has_resp_digit ? (nib_cnt - 1U) : nib_cnt;
+  if ((data_nibs / 2U) > max_bytes) return 0;
+
+  size_t seen_nibs = 0;
+  size_t count     = 0;
+  int hi           = -1;
+  for (size_t i = 0; src[i] != '\0'; ++i) {
+    const char c = src[i];
+    if (c == ' ' || c == '\t') continue;
+    const int nib = hex_nibble(c);
+    seen_nibs++;
+    if (has_resp_digit && seen_nibs == nib_cnt) {
+      out_resp_limit = nib;
+      break;
+    }
+    if (hi < 0) {
+      hi = nib;
+    } else {
+      dst[count++] = (uint8_t)((hi << 4) | nib);
+      hi = -1;
+    }
+  }
   return count;
 }
 
@@ -271,11 +369,11 @@ void format_and_print_pdu(uint32_t rx_id, bool is_ext, const uint8_t *data, uint
       snprintf(tmp, sizeof(tmp), "%03lX", (unsigned long)rx_id);
     }
     write_str(tmp);
-    if (s_spaces) Serial.write(' ');
+    if (s_spaces) elm_raw_putc(' ');
     if (s_dlc_show && raw_dlc >= 0) {
       snprintf(tmp, sizeof(tmp), "%1X", (unsigned)raw_dlc);
       write_str(tmp);
-      if (s_spaces) Serial.write(' ');
+      if (s_spaces) elm_raw_putc(' ');
     }
   }
 
@@ -283,10 +381,13 @@ void format_and_print_pdu(uint32_t rx_id, bool is_ext, const uint8_t *data, uint
     snprintf(tmp, sizeof(tmp), "%02X", data[i]);
     write_str(tmp);
     if (s_spaces && (i + 1U < len)) {
-      Serial.write(' ');
+      elm_raw_putc(' ');
     }
   }
   write_eol();
+  if (s_monitor_all) {
+    elm_flush_tx();
+  }
 }
 
 bool matches_active_rx_filter(const GunkCanMsg &m) {
@@ -302,6 +403,7 @@ bool matches_active_rx_filter(const GunkCanMsg &m) {
 void drain_twai_into_elm(bool feed_isotp) {
   GunkCanMsg m;
   while (gunkdong_twai_rx_pop(m)) {
+    gunkdong_vehicle_on_can_rx(m);
     if (feed_isotp && gunkdong_isotp_on_can_rx(m)) {
       continue;
     }
@@ -310,11 +412,34 @@ void drain_twai_into_elm(bool feed_isotp) {
 }
 
 bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
-                          uint16_t payload_len, uint32_t timeout_ms, int resp_limit) {
+                          uint16_t payload_len, uint32_t timeout_ms, int resp_limit,
+                          bool suppress_err_output = false, bool *out_unacked_bus = nullptr) {
+  if (out_unacked_bus != nullptr) {
+    *out_unacked_bus = false;
+  }
   clear_local_can();
+  gunkdong_twai_service();
   gunkdong_twai_rx_clear(s_can_bus);
 
-  const bool use_isotp = (s_caf && !s_raw_can_stn) || (payload_len > 8U);
+  const uint32_t pre_err_cnt = gunkdong_twai_get_rx_missed(s_can_bus);
+  const bool     was_awake   = gunkdong_vehicle_is_bus_awake();
+  const bool     use_isotp   = (s_caf && !s_raw_can_stn) || (payload_len > 8U);
+
+  auto check_and_heal_open_bus = [&](uint32_t tx_started_ms) -> bool {
+    const bool had_err = !gunkdong_vehicle_is_bus_awake() && !was_awake &&
+                         ((gunkdong_twai_get_rx_missed(s_can_bus) != pre_err_cnt) ||
+                          (gunkdong_twai_get_error_flags(s_can_bus) != 0U));
+    if (had_err) {
+      // Pump gunkdong_twai_service() past its 250 ms tx_fail_recovery_pending window
+      // so TWAI cleanly recreates the node and never wedges on open desk CAN pins.
+      while ((uint32_t)(millis() - tx_started_ms) < 260UL) {
+        gunkdong_twai_service();
+        delay(1);
+      }
+      gunkdong_twai_service();
+    }
+    return had_err;
+  };
 
   if (use_isotp) {
     IsotpConfig icfg;
@@ -340,21 +465,27 @@ bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
     gunkdong_isotp_reset();
     gunkdong_isotp_configure(icfg);
 
+    const uint32_t tx_t0 = millis();
     if (!gunkdong_isotp_start_tx(payload, payload_len)) {
-      write_line("CAN ERROR");
+      (void)check_and_heal_open_bus(tx_t0);
+      if (out_unacked_bus != nullptr) *out_unacked_bus = true;
+      if (!suppress_err_output) write_line("CAN ERROR");
       return false;
     }
 
-    // Wait for multi-frame TX completion first
-    const uint32_t tx_wait_budget = 2500UL + (uint32_t)payload_len * 3UL;
-    const uint32_t tx_t0 = millis();
+    // Wait for multi-frame TX completion first (capped during open-bus desk probes)
+    const uint32_t tx_wait_budget = (!was_awake && payload_len <= 64U)
+                                        ? 400UL
+                                        : (2500UL + (uint32_t)payload_len * 3UL);
     while (gunkdong_isotp_tx_busy()) {
       gunkdong_twai_service();
       drain_twai_into_elm(true);
       gunkdong_isotp_service();
       if ((uint32_t)(millis() - tx_t0) > tx_wait_budget) {
         gunkdong_isotp_reset();
-        write_line("CAN ERROR");
+        const bool open_bus = check_and_heal_open_bus(tx_t0);
+        if (out_unacked_bus != nullptr) *out_unacked_bus = open_bus;
+        if (!suppress_err_output) write_line("CAN ERROR");
         return false;
       }
       delayMicroseconds(100);
@@ -362,7 +493,9 @@ bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
 
     bool done_evt = false;
     if (!gunkdong_isotp_tx_succeeded(&done_evt)) {
-      write_line("CAN ERROR");
+      const bool open_bus = check_and_heal_open_bus(tx_t0);
+      if (out_unacked_bus != nullptr) *out_unacked_bus = open_bus;
+      if (!suppress_err_output) write_line("CAN ERROR");
       return false;
     }
 
@@ -381,6 +514,7 @@ bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
 
       IsotpRxPdu *rx = nullptr;
       if (gunkdong_isotp_pop_rx(rx) && rx != nullptr) {
+        s_auto_proto_locked = true;
         // UDS/KWP 0x7F <sid> 0x78 responsePending extends timeout cleanly (up to 5 s)
         const bool is_rcr_rp = (rx->len >= 3U && rx->data[0] == 0x7FU && rx->data[2] == 0x78U);
         format_and_print_pdu(rx->rx_id, rx->is_ext, rx->data, rx->len);
@@ -401,12 +535,21 @@ bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
         }
         wait_start = millis();
         cur_budget = 60UL; // Brief window for multi-ECU functional broadcast replies
+      } else if (got_count == 0 && !was_awake &&
+                 (uint32_t)(millis() - tx_t0) >= ELM_SEARCH_CAN_CAP_MS &&
+                 !gunkdong_vehicle_is_bus_awake() &&
+                 ((gunkdong_twai_get_rx_missed(s_can_bus) != pre_err_cnt) ||
+                  (gunkdong_twai_get_error_flags(s_can_bus) != 0U))) {
+        // Un-ACKed open/unpowered desk CAN bus: break at 265 ms even if ATSTFF (1020 ms) was set!
+        break;
       }
       delayMicroseconds(100);
     }
 
     if (got_count == 0) {
-      write_line("NO DATA");
+      const bool open_bus = check_and_heal_open_bus(tx_t0);
+      if (out_unacked_bus != nullptr) *out_unacked_bus = open_bus;
+      if (!suppress_err_output) write_line("NO DATA");
       return false;
     }
     return true;
@@ -414,8 +557,11 @@ bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
 
   // Raw CAN Frame Mode (ATCAF0 or STP 31/61 with payload_len <= 8)
   const uint8_t dlc = (uint8_t)payload_len;
+  const uint32_t tx_t0 = millis();
   if (!gunkdong_twai_tx(s_can_bus, tx_id, is_ext, false, payload, dlc, 30)) {
-    write_line("CAN ERROR");
+    (void)check_and_heal_open_bus(tx_t0);
+    if (out_unacked_bus != nullptr) *out_unacked_bus = true;
+    if (!suppress_err_output) write_line("CAN ERROR");
     return false;
   }
 
@@ -436,6 +582,7 @@ bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
       if (!matches_active_rx_filter(m)) {
         continue;
       }
+      s_auto_proto_locked = true;
       // Handle automatic FlowControl when ATCAF0 + ATCFC1 and a First Frame arrives
       if (s_cfc && m.dlc == 8U && (m.data[0] >> 4) == 0x01U) {
         uint8_t fc[8] = {0x30U, 0x00U, 0x00U, 0, 0, 0, 0, 0};
@@ -457,11 +604,20 @@ bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
         cur_budget = 35UL;
       }
     }
+    if (got_raw == 0 && !was_awake &&
+        (uint32_t)(millis() - tx_t0) >= ELM_SEARCH_CAN_CAP_MS &&
+        !gunkdong_vehicle_is_bus_awake() &&
+        ((gunkdong_twai_get_rx_missed(s_can_bus) != pre_err_cnt) ||
+         (gunkdong_twai_get_error_flags(s_can_bus) != 0U))) {
+      break;
+    }
     delayMicroseconds(100);
   }
 
   if (got_raw == 0) {
-    write_line("NO DATA");
+    const bool open_bus = check_and_heal_open_bus(tx_t0);
+    if (out_unacked_bus != nullptr) *out_unacked_bus = open_bus;
+    if (!suppress_err_output) write_line("NO DATA");
     return false;
   }
   return true;
@@ -523,13 +679,14 @@ bool ensure_kline_initialized(ElmProto proto, bool print_bus_init) {
   return false;
 }
 
-bool execute_kline_exchange(ElmProto proto, const uint8_t *payload, uint16_t payload_len, uint32_t timeout_ms) {
+bool execute_kline_exchange(ElmProto proto, const uint8_t *payload, uint16_t payload_len,
+                            uint32_t timeout_ms, bool suppress_err_output = false) {
   if (s_kline_pin == 0U || !gunkdong_kline_is_populated(s_kline_pin, true)) {
-    write_line("NO DATA");
+    if (!suppress_err_output) write_line("UNABLE TO CONNECT");
     return false;
   }
   if (!ensure_kline_initialized(proto, false)) {
-    write_line("NO DATA");
+    if (!suppress_err_output) write_line("UNABLE TO CONNECT");
     return false;
   }
 
@@ -555,7 +712,7 @@ bool execute_kline_exchange(ElmProto proto, const uint8_t *payload, uint16_t pay
   }
 
   if ((pos + payload_len + 1U) > sizeof(tx_pkt)) {
-    write_line("DATA ERROR");
+    if (!suppress_err_output) write_line("DATA ERROR");
     return false;
   }
   memcpy(&tx_pkt[pos], payload, payload_len);
@@ -577,10 +734,11 @@ bool execute_kline_exchange(ElmProto proto, const uint8_t *payload, uint16_t pay
   const uint32_t wait_ms = (timeout_ms > 0) ? timeout_ms : ((s_timeout_ms < 120U) ? 120U : s_timeout_ms);
   const size_t rx_len = gunkdong_kline_rx_read(rx_buf, sizeof(rx_buf), wait_ms, 30U);
   if (rx_len == 0) {
-    write_line("NO DATA");
+    if (!suppress_err_output) write_line("NO DATA");
     return false;
   }
 
+  s_auto_proto_locked = true;
   if (s_headers || rx_len <= 4U) {
     format_and_print_pdu(0, false, rx_buf, (uint16_t)rx_len, -1, false);
   } else {
@@ -678,6 +836,7 @@ void handle_stpx_command(const char *args) {
     // Prompt "DATA>" without normal '>' prompt and read hex payload on next line.
     s_stpx.awaiting_data = true;
     write_str("DATA>");
+    elm_flush_tx();
     return;
   }
 
@@ -728,11 +887,15 @@ void gunkdong_elm_init() {
 
 void gunkdong_elm_reset(bool send_banner) {
   s_line_len = 0;
+  s_prev_was_cr = false;
   s_prev_e7 = false;
   s_in_cobs_probe = false;
   s_cobs_probe_len = 0;
   s_stpx.awaiting_data = false;
   s_stbr_wait_cr = false;
+  if (!send_banner) {
+    s_tx_batch_len = 0U;
+  }
 
   s_echo = true;
   s_linefeed = false;
@@ -746,6 +909,8 @@ void gunkdong_elm_reset(bool send_banner) {
   s_adaptive_tm = 1;
   s_timeout_ms = 200;
 
+  s_proto_auto = true;
+  s_auto_proto_locked = false;
   s_raw_can_stn = false;
   s_tx_id = 0x7DFU;
   s_tx_id_custom = false;
@@ -771,7 +936,8 @@ void gunkdong_elm_reset(bool send_banner) {
 
   if (send_banner) {
     write_eol();
-    write_line("ELM327 v1.4b");
+    write_eol();
+    write_line("ELM327 v1.5");
     write_prompt();
   }
 }
@@ -877,12 +1043,28 @@ void gunkdong_elm_execute_line(const char *raw_line) {
       gunkdong_elm_reset(false);
       write_line("OK");
     } else if (strcmp(cmd, "WS") == 0) {
+      const bool keep_echo = s_echo;
+      const bool keep_lf   = s_linefeed;
       gunkdong_elm_reset(false);
-      write_line("ELM327 v1.4b");
+      s_echo     = keep_echo;
+      s_linefeed = keep_lf;
+      write_line("ELM327 v1.5");
     } else if (strcmp(cmd, "I") == 0) {
-      write_line("ELM327 v1.4b");
+      write_line("ELM327 v1.5");
     } else if (strcmp(cmd, "@1") == 0) {
       write_line(gunkdong_device_id_str());
+    } else if (strcmp(cmd, "@2") == 0) {
+      uint8_t mac[6] = {0};
+      gunkdong_get_mac(mac);
+      char id2[16];
+      snprintf(id2, sizeof(id2), "GD%02X%02X%02X%02X%02X",
+               mac[1], mac[2], mac[3], mac[4], mac[5]);
+      write_line(id2);
+    } else if (strncmp(cmd, "@3", 2) == 0) {
+      write_line("OK");
+    } else if (strcmp(cmd, "IGN") == 0) {
+      const bool ign_on = (gunkdong_read_vbat_mv(nullptr) >= 6000U) || gunkdong_vehicle_is_bus_awake();
+      write_line(ign_on ? "ON" : "OFF");
     } else if (strcmp(cmd, "E0") == 0) {
       s_echo = false; write_line("OK");
     } else if (strcmp(cmd, "E1") == 0) {
@@ -912,10 +1094,16 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     } else if (strcmp(cmd, "R1") == 0) {
       s_wait_resp = true;  write_line("OK");
     } else if (strcmp(cmd, "AL") == 0 || strcmp(cmd, "NL") == 0 ||
+               strcmp(cmd, "BI") == 0 || strcmp(cmd, "CEA") == 0 ||
+               strcmp(cmd, "FE") == 0 || strcmp(cmd, "SS") == 0 ||
+               strcmp(cmd, "CSM0") == 0 || strcmp(cmd, "CSM1") == 0 ||
+               strcmp(cmd, "CTM1") == 0 || strcmp(cmd, "CTM5") == 0 ||
+               strcmp(cmd, "KW0") == 0 || strcmp(cmd, "KW1") == 0 ||
                (cmd[0] == 'M' && (cmd[1] == '0' || cmd[1] == '1') && cmd[2] == '\0')) {
       write_line("OK");
     } else if (strcmp(cmd, "PC") == 0) {
-      s_kline_inited = false;
+      s_kline_inited      = false;
+      s_auto_proto_locked = false;
       gunkdong_kline_close();
       gunkdong_isotp_reset();
       write_line("OK");
@@ -930,45 +1118,67 @@ void gunkdong_elm_execute_line(const char *raw_line) {
       } else {
         write_line("?");
       }
+    } else if (strncmp(cmd, "SW", 2) == 0 && strlen(cmd) == 4U && is_all_hex_chars(&cmd[2], 2U)) {
+      write_line("OK");
+    } else if (strncmp(cmd, "PP", 2) == 0) {
+      write_line("OK");
     } else if (strcmp(cmd, "RV") == 0) {
-      const uint16_t mv = gunkdong_read_vbat_mv(nullptr);
+      const uint16_t mv     = gunkdong_read_vbat_mv(nullptr);
+      const uint32_t tenths = ((uint32_t)mv + 50UL) / 100UL;
       char vbuf[16];
-      snprintf(vbuf, sizeof(vbuf), "%u.%uV", (unsigned)(mv / 1000U), (unsigned)((mv % 1000U + 50U) / 100U));
+      snprintf(vbuf, sizeof(vbuf), "%lu.%luV",
+               (unsigned long)(tenths / 10UL),
+               (unsigned long)(tenths % 10UL));
       write_line(vbuf);
     } else if (strncmp(cmd, "SP", 2) == 0 || strncmp(cmd, "TP", 2) == 0) {
-      char pchar = cmd[2];
-      if (pchar == 'A' && cmd[3] != '\0') pchar = cmd[3];
-      s_raw_can_stn = false;
+      const char *parg = &cmd[2];
+      bool auto_flag   = false;
+      if (parg[0] == 'A' && parg[1] != '\0') {
+        auto_flag = true;
+        parg++;
+      }
+      if (parg[0] == '0' && parg[1] == '0' && parg[2] == '\0') {
+        parg++; // "ATSP00" -> '0'
+      }
+      const char pchar = (parg[0] != '\0' && parg[1] == '\0') ? parg[0] : '\0';
+      s_raw_can_stn       = false;
+      s_auto_proto_locked = false;
       bool ok = true;
       switch (pchar) {
-        case '0': apply_protocol_hardware(EP_AUTO);        break;
-        case '3': apply_protocol_hardware(EP_ISO9141_5B);  break;
-        case '4': apply_protocol_hardware(EP_KWP_5B);      break;
-        case '5': apply_protocol_hardware(EP_KWP_FAST);    break;
-        case '6': apply_protocol_hardware(EP_CAN11_500K);  break;
-        case '7': apply_protocol_hardware(EP_CAN29_500K);  break;
-        case '8': apply_protocol_hardware(EP_CAN11_250K);  break;
-        case '9': apply_protocol_hardware(EP_CAN29_250K);  break;
-        case 'B': apply_protocol_hardware(EP_SWCAN11_33K); break;
+        case '0': s_proto_auto = true;      apply_protocol_hardware(EP_AUTO);        break;
+        case '3': s_proto_auto = auto_flag; apply_protocol_hardware(EP_ISO9141_5B);  break;
+        case '4': s_proto_auto = auto_flag; apply_protocol_hardware(EP_KWP_5B);      break;
+        case '5': s_proto_auto = auto_flag; apply_protocol_hardware(EP_KWP_FAST);    break;
+        case '6': s_proto_auto = auto_flag; apply_protocol_hardware(EP_CAN11_500K);  break;
+        case '7': s_proto_auto = auto_flag; apply_protocol_hardware(EP_CAN29_500K);  break;
+        case '8': s_proto_auto = auto_flag; apply_protocol_hardware(EP_CAN11_250K);  break;
+        case '9': s_proto_auto = auto_flag; apply_protocol_hardware(EP_CAN29_250K);  break;
+        case 'B': s_proto_auto = auto_flag; apply_protocol_hardware(EP_SWCAN11_33K); break;
         default: ok = false; break;
       }
       write_line(ok ? "OK" : "?");
     } else if (strcmp(cmd, "DP") == 0) {
+      const char *auto_pfx = (s_proto == EP_AUTO || s_proto_auto) ? "AUTO, " : "";
+      char dpb[48];
+      const char *pname = "ISO 15765-4 (CAN 11/500)";
       switch (s_proto) {
-        case EP_AUTO:        write_line("AUTO, ISO 15765-4 (CAN 11/500)"); break;
-        case EP_ISO9141_5B:  write_line("ISO 9141-2"); break;
-        case EP_KWP_5B:      write_line("ISO 14230-4 (KWP 5BAUD)"); break;
-        case EP_KWP_FAST:    write_line("ISO 14230-4 (KWP FAST)"); break;
-        case EP_CAN11_500K:  write_line("ISO 15765-4 (CAN 11/500)"); break;
-        case EP_CAN29_500K:  write_line("ISO 15765-4 (CAN 29/500)"); break;
-        case EP_CAN11_250K:  write_line("ISO 15765-4 (CAN 11/250)"); break;
-        case EP_CAN29_250K:  write_line("ISO 15765-4 (CAN 29/250)"); break;
-        case EP_SWCAN11_33K: write_line("GMW3089 (SW-CAN 11/33.3)"); break;
-        case EP_SWCAN29_33K: write_line("GMW3089 (SW-CAN 29/33.3)"); break;
+        case EP_AUTO:        pname = "ISO 15765-4 (CAN 11/500)"; break;
+        case EP_ISO9141_5B:  pname = "ISO 9141-2";               break;
+        case EP_KWP_5B:      pname = "ISO 14230-4 (KWP 5BAUD)";  break;
+        case EP_KWP_FAST:    pname = "ISO 14230-4 (KWP FAST)";   break;
+        case EP_CAN11_500K:  pname = "ISO 15765-4 (CAN 11/500)"; break;
+        case EP_CAN29_500K:  pname = "ISO 15765-4 (CAN 29/500)"; break;
+        case EP_CAN11_250K:  pname = "ISO 15765-4 (CAN 11/250)"; break;
+        case EP_CAN29_250K:  pname = "ISO 15765-4 (CAN 29/250)"; break;
+        case EP_SWCAN11_33K: pname = "GMW3089 (SW-CAN 11/33.3)"; break;
+        case EP_SWCAN29_33K: pname = "GMW3089 (SW-CAN 29/33.3)"; break;
       }
+      snprintf(dpb, sizeof(dpb), "%s%s", auto_pfx, pname);
+      write_line(dpb);
     } else if (strcmp(cmd, "DPN") == 0) {
       char pnb[8];
-      snprintf(pnb, sizeof(pnb), "%s%X", (s_proto == EP_AUTO) ? "A" : "",
+      snprintf(pnb, sizeof(pnb), "%s%X",
+               (s_proto == EP_AUTO || s_proto_auto) ? "A" : "",
                (unsigned)((s_proto == EP_AUTO) ? 6U : (uint8_t)s_proto));
       write_line(pnb);
     } else if (strncmp(cmd, "IB", 2) == 0) {
@@ -1027,12 +1237,15 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     } else if (strncmp(cmd, "SH", 2) == 0) {
       const char *arg = &cmd[2];
       const size_t alen = strlen(arg);
-      if (alen == 3U) {
+      if (alen == 3U && is_all_hex_chars(arg, 3U)) {
         s_tx_id = (uint32_t)strtoul(arg, nullptr, 16) & 0x7FFUL;
+        if (!is_kline_protocol(s_proto)) {
+          s_can_ext = false;
+        }
         s_tx_id_custom = true;
         sync_default_rx_for_tx();
         write_line("OK");
-      } else if (alen == 6U) {
+      } else if (alen == 6U && is_all_hex_chars(arg, 6U)) {
         if (is_kline_protocol(s_proto)) {
           if (parse_hex_bytes(arg, s_kline_hdr, 3) == 3U) {
             s_kline_hdr_custom = true;
@@ -1047,7 +1260,7 @@ void gunkdong_elm_execute_line(const char *raw_line) {
           sync_default_rx_for_tx();
           write_line("OK");
         }
-      } else if (alen == 8U) {
+      } else if (alen == 8U && is_all_hex_chars(arg, 8U)) {
         s_tx_id = (uint32_t)strtoul(arg, nullptr, 16) & 0x1FFFFFFFUL;
         s_can_ext = true;
         s_tx_id_custom = true;
@@ -1072,17 +1285,19 @@ void gunkdong_elm_execute_line(const char *raw_line) {
       } else {
         write_line("?");
       }
-    } else if (strncmp(cmd, "CF", 2) == 0 && (strlen(cmd) == 5U || strlen(cmd) == 10U)) {
+    } else if (strncmp(cmd, "CF", 2) == 0 && (strlen(cmd) == 5U || strlen(cmd) == 10U) &&
+               is_all_hex_chars(&cmd[2], strlen(cmd) - 2U)) {
       s_rx_id = (uint32_t)strtoul(&cmd[2], nullptr, 16);
       s_rx_custom = true;
       write_line("OK");
-    } else if (strncmp(cmd, "CM", 2) == 0 && (strlen(cmd) == 5U || strlen(cmd) == 10U)) {
+    } else if (strncmp(cmd, "CM", 2) == 0 && (strlen(cmd) == 5U || strlen(cmd) == 10U) &&
+               is_all_hex_chars(&cmd[2], strlen(cmd) - 2U)) {
       s_rx_mask = (uint32_t)strtoul(&cmd[2], nullptr, 16);
       s_rx_custom = true;
       write_line("OK");
     } else if (strncmp(cmd, "FCSH", 4) == 0) {
       const size_t alen = strlen(&cmd[4]);
-      if (alen == 3U || alen == 8U) {
+      if ((alen == 3U || alen == 6U || alen == 8U) && is_all_hex_chars(&cmd[4], alen)) {
         s_fc_id = (uint32_t)strtoul(&cmd[4], nullptr, 16);
         write_line("OK");
       } else {
@@ -1102,6 +1317,7 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     } else if (strcmp(cmd, "MA") == 0) {
       clear_local_can();
       s_monitor_all = true;
+      elm_flush_tx();
       return; // Suppress '>' prompt until monitor mode stops
     } else if (strncmp(cmd, "BRD", 3) == 0) {
       write_line("OK");
@@ -1114,9 +1330,17 @@ void gunkdong_elm_execute_line(const char *raw_line) {
   }
 
   // ==========================================================================
-  // 2. "ST..." EXTENDED STN1170 / OBDLINK COMMANDS
+  // 2. "ST..." EXTENDED STN1170 / OBDLINK COMMANDS (Wired USB-C Only)
   // ==========================================================================
   if (strncmp(up_nospace, "ST", 2) == 0) {
+    // Over BLE 4.0+ ELM327 (0xFFF0 / 0xFFE0), answer "STI" and other STN probes with "?"
+    // so Car Scanner / OBD Fusion drive standard ELM327 v1.4b BLE framing instead of OBDLink MX+.
+    if (s_tx_sink != nullptr) {
+      write_line("?");
+      write_prompt();
+      return;
+    }
+
     const char *st = &up_nospace[2];
 
     if (strcmp(st, "I") == 0) {
@@ -1202,6 +1426,7 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     } else if (strncmp(st, "P", 1) == 0 && st[1] >= '1' && st[1] <= '9') {
       const int pnum = atoi(&st[1]);
       bool ok = true;
+      s_proto_auto = false;
       switch (pnum) {
         case 31: s_raw_can_stn = true;  s_caf = false; apply_protocol_hardware(EP_CAN11_500K);  break;
         case 32: s_raw_can_stn = true;  s_caf = false; apply_protocol_hardware(EP_CAN29_500K);  break;
@@ -1240,6 +1465,7 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     } else if (strcmp(st, "M") == 0 || strcmp(st, "MA") == 0) {
       clear_local_can();
       s_monitor_all = true;
+      elm_flush_tx();
       return;
     } else {
       write_line("?");
@@ -1253,23 +1479,53 @@ void gunkdong_elm_execute_line(const char *raw_line) {
   // 3. HEX OBD / UDS / KWP2000 / TRIONIC PAYLOAD TRANSMISSION
   // ==========================================================================
   static uint8_t s_hex_req[ISOTP_MAX_PDU_SIZE];
-  const size_t n_bytes = parse_hex_bytes(src, s_hex_req, sizeof(s_hex_req));
+  int resp_limit = -1;
+  const size_t n_bytes = parse_obd_hex_with_resp_limit(
+      src, s_hex_req, sizeof(s_hex_req), !s_raw_can_stn, resp_limit);
   if (n_bytes == 0) {
     write_line("?");
     write_prompt();
     return;
   }
 
+  const bool is_obd_0100 = (n_bytes == 2U && s_hex_req[0] == 0x01U && s_hex_req[1] == 0x00U);
+  const bool in_auto_search = (s_proto == EP_AUTO) || (s_proto_auto && !s_auto_proto_locked);
+
   if (is_kline_protocol(s_proto)) {
     execute_kline_exchange(s_proto, s_hex_req, (uint16_t)n_bytes, s_timeout_ms);
-  } else if (s_proto == EP_AUTO) {
-    if (!execute_can_exchange(s_tx_id, s_can_ext, s_hex_req, (uint16_t)n_bytes, s_timeout_ms, -1)) {
-      if (s_kline_pin != 0 && gunkdong_kline_is_populated(s_kline_pin, false)) {
-        execute_kline_exchange(EP_KWP_FAST, s_hex_req, (uint16_t)n_bytes, s_timeout_ms);
+  } else if (in_auto_search) {
+    const uint32_t can_budget = (s_timeout_ms > ELM_SEARCH_CAN_CAP_MS)
+                                    ? ELM_SEARCH_CAN_CAP_MS
+                                    : ((s_timeout_ms < 120UL) ? 120UL : s_timeout_ms);
+    bool unacked_bus = false;
+    bool ok = execute_can_exchange(s_tx_id, s_can_ext, s_hex_req, (uint16_t)n_bytes,
+                                   can_budget, resp_limit, true, &unacked_bus);
+    if (!ok && s_proto == EP_AUTO && s_kline_pin != 0U &&
+        gunkdong_kline_is_populated(s_kline_pin, false) &&
+        gunkdong_read_vbat_mv(nullptr) >= 7000U) {
+      // Only probe K-Line on real >= 7.0 V OBD Pin 16 battery power (never on 5V USB desk power)
+      if (execute_kline_exchange(EP_KWP_FAST, s_hex_req, (uint16_t)n_bytes, 180UL, true)) {
+        s_proto = EP_KWP_FAST;
+        ok      = true;
       }
     }
+    if (!ok) {
+      write_line("UNABLE TO CONNECT");
+    }
   } else {
-    execute_can_exchange(s_tx_id, s_can_ext, s_hex_req, (uint16_t)n_bytes, s_timeout_ms, -1);
+    const uint32_t can_budget = (is_obd_0100 && !s_auto_proto_locked && s_timeout_ms > 350UL)
+                                    ? 350UL
+                                    : s_timeout_ms;
+    bool unacked_bus = false;
+    const bool ok = execute_can_exchange(s_tx_id, s_can_ext, s_hex_req, (uint16_t)n_bytes,
+                                         can_budget, resp_limit, true, &unacked_bus);
+    if (!ok) {
+      if ((is_obd_0100 || !s_auto_proto_locked) && unacked_bus) {
+        write_line("UNABLE TO CONNECT");
+      } else {
+        write_line("NO DATA");
+      }
+    }
   }
 
   write_prompt();
@@ -1282,6 +1538,7 @@ ElmEscape gunkdong_elm_feed_byte(uint8_t b,
   // Any incoming character stops ATMA / STM bus monitor mode
   if (s_monitor_all) {
     s_monitor_all = false;
+    s_prev_was_cr = false;
     write_line("STOPPED");
     write_prompt();
     return ELM_ESC_NONE;
@@ -1289,6 +1546,7 @@ ElmEscape gunkdong_elm_feed_byte(uint8_t b,
 
   // 1. Detect SavvyCAN 0xE7 0xE7 binary escape
   if (b == 0xE7U && !s_in_cobs_probe) {
+    s_prev_was_cr = false;
     if (s_prev_e7) {
       s_prev_e7 = false;
       s_line_len = 0;
@@ -1302,9 +1560,11 @@ ElmEscape gunkdong_elm_feed_byte(uint8_t b,
   // 2. Detect COBS_NATIVE binary packet ([0x00,] code_byte, 0xA5, 'G', 'D', ..., 0x00)
   if (!s_stpx.awaiting_data && s_line_len == 0) {
     if (b == 0x00U && !s_in_cobs_probe) {
+      s_prev_was_cr = false;
       return ELM_ESC_NONE;
     }
     if (!s_in_cobs_probe && b >= 0x05U && (b < 0x20U || b > 0x7EU)) {
+      s_prev_was_cr = false;
       s_in_cobs_probe = true;
       s_cobs_probe_len = 0;
       s_cobs_probe[s_cobs_probe_len++] = b;
@@ -1345,18 +1605,30 @@ ElmEscape gunkdong_elm_feed_byte(uint8_t b,
     return ELM_ESC_NONE;
   }
 
-  // 3. Normal ASCII command line assembly
+  // 3. Normal ASCII command line assembly ('\r', '\r\n', or standalone '\n')
   if (b == '\n') {
+    if (s_prev_was_cr) {
+      s_prev_was_cr = false;
+      return ELM_ESC_NONE;
+    }
+    if (s_line_len > 0U) {
+      s_line[s_line_len] = '\0';
+      s_line_len = 0;
+      gunkdong_elm_execute_line(s_line);
+    }
     return ELM_ESC_NONE;
   }
+  s_prev_was_cr = false;
+
   if (b == '\b' || b == 0x7FU) {
     if (s_line_len > 0) s_line_len--;
     return ELM_ESC_NONE;
   }
   if (b == '\r') {
+    s_prev_was_cr = true;
     s_line[s_line_len] = '\0';
-    gunkdong_elm_execute_line(s_line);
     s_line_len = 0;
+    gunkdong_elm_execute_line(s_line);
     return ELM_ESC_NONE;
   }
   if (b >= 0x20U && b <= 0x7EU && (s_line_len + 1U) < sizeof(s_line)) {
@@ -1380,5 +1652,12 @@ void gunkdong_elm_service() {
     if (n > 0) {
       format_and_print_pdu(0, false, kbuf, (uint16_t)n);
     }
+  }
+}
+
+void gunkdong_elm_set_tx_sink(void (*sink_fn)(const uint8_t *data, size_t len)) {
+  if (s_tx_sink != sink_fn) {
+    s_tx_batch_len = 0U;
+    s_tx_sink = sink_fn;
   }
 }

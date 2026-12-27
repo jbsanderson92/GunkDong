@@ -1,5 +1,5 @@
 /*
- * GunkDong(TM) v1.0 - Locked ESP32-C6 Hardware Pinout & Configuration
+ * GunkDong(TM) v2.0 - Locked ESP32-C6 Hardware Pinout & Configuration
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  *
@@ -10,11 +10,11 @@
 
 #include <stdint.h>
 
-#define GUNKDONG_FW_MAJOR        1
+#define GUNKDONG_FW_MAJOR        2
 #define GUNKDONG_FW_MINOR        0
 #define GUNKDONG_FW_PATCH        0
-#define GUNKDONG_FW_VERSION_STR  "1.0.0"
-#define GUNKDONG_HW_REV          0x10
+#define GUNKDONG_FW_VERSION_STR  "2.0.0"
+#define GUNKDONG_HW_REV          0x20
 
 // ============================================================================
 // 1. REQUIRED CORE TRANSCEIVERS (2003-2011 Saab 9-3 NG P-Bus & I-Bus)
@@ -50,6 +50,10 @@ static constexpr uint32_t VBAT_ADC_MIN_VALID_MV = 550UL; // ~3.05V VBAT threshol
 
 // Onboard WS2812 RGB Status LED (driven via built-in rgbLedWrite())
 static constexpr int PIN_STATUS_RGB   = 8;
+// Dedicated Onboard Blue LED ("15" / GPIO15, active-HIGH) - Pure Bluetooth Status
+static constexpr int PIN_BLE_STATUS_LED = 15;
+// Onboard BOOT Tactile Button (GPIO9, active-LOW, INPUT_PULLUP) - 3.0s Hold Factory Reset
+static constexpr int PIN_FACTORY_RESET_BTN = 9;
 
 // ============================================================================
 // 2. OPTIONAL DUAL TLIN1027DRQ1 K-LINE STAGE (OBD Pin 7 & Saab Pin 8)

@@ -61,6 +61,9 @@ bool     gunkdong_twai_is_enabled(uint8_t bus);
 bool     gunkdong_twai_is_listen_only(uint8_t bus);
 uint32_t gunkdong_twai_get_bitrate(uint8_t bus);
 uint8_t  gunkdong_twai_get_error_flags(uint8_t bus);
+uint32_t gunkdong_twai_get_rx_missed(uint8_t bus);
+uint32_t gunkdong_twai_get_err_isr_count();
+uint16_t gunkdong_peek_vbat_mv();
 
 void      gunkdong_swcan_set_mode(SwcanMode mode, bool auto_reconfig_bitrate = true);
 SwcanMode gunkdong_swcan_get_mode();

@@ -1,12 +1,19 @@
-# GunkDong™ (`Gunk Dongle™`) v1.0
+# GunkDong™ (`Gunk Dongle™`) v2.0
 
+[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-14B866?style=for-the-badge)](https://github.com/jbsanderson92/GunkDong/releases/tag/v2.0.0)
+[![Companion App: GunkDongleStudio v2.0.0](https://img.shields.io/badge/Windows%20Studio%20%2B%20J2534-GunkDongleStudio%20v2.0-0EA5A0?style=for-the-badge)](https://github.com/jbsanderson92/GunkDongleStudio)
 [![Firmware License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/Firmware-PolyForm%20Noncommercial%201.0.0-8B0000?style=for-the-badge)](LICENSE.md)
 [![Hardware License: CC BY-NC-SA 4.0](https://img.shields.io/badge/Hardware-CC%20BY--NC--SA%204.0-2E5A88?style=for-the-badge)](LICENSE.md)
-[![Arduino IDE: ESP32-C6 Zero-Library](https://img.shields.io/badge/Arduino%20IDE%202.x-Zero%20External%20Libraries-00878F?style=for-the-badge&logo=arduino&logoColor=white)](#2-arduino-ide-2x-build--flash-guide-zero-external-libraries)
 [![Donate via PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/donate/?business=KK8LANY5RT7ZC&no_recurring=0&item_name=to+support+more+3AM+projects&currency_code=USD)
 
 **Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC. All Commercial Rights Reserved.**  
-**Status:** *Public Clean-Room DIY Firmware & Hardware Pinout Release — Official Pre-Assembled Hardware Exclusively by Sanderson Tech LLC.*
+**Status:** *Milestone v2.0 Public DIY ESP32-C6 Firmware, Hardware Pinout & Prebuilt Release Bundle — Official Pre-Assembled Hardware Exclusively by Sanderson Tech LLC.*
+
+> [!IMPORTANT]
+> **Repository Ecosystem & Unreleased Handheld Notice**
+> - **ESP32-C6 Hardware & Firmware (This Repository):** **[`github.com/jbsanderson92/GunkDong`](https://github.com/jbsanderson92/GunkDong)**
+> - **Windows Companion App (`GunkDongleStudio.exe`) & 32-Bit SAE J2534 Driver (`GunkDongleJ2534.dll`):** **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)**
+> - **Upcoming `GunkDiag™` Handheld:** `Gunk Dongle v2.0` already includes native wire compatibility for the upcoming **`GunkDiag™` Handheld**, an *upcoming, currently unreleased standalone touchscreen diagnostic handheld* in private development. Only **Gunk Dongle v2.0** and **Gunk Dongle Studio v2.0** are part of this public release.
 
 ---
 
@@ -32,220 +39,231 @@ You can build **GunkDong** yourself for free using the open pinout and firmware 
 ## Hardware & Live 12V Demo
 
 <p align="center">
-  <img src="docs/images/working-off-12v.jpg" alt="GunkDong running off 12V power and linked to GunkDiag over USB-C" width="760" />
+  <img src="docs/images/working-off-12v.jpg" alt="GunkDong running off 12V power and linked over USB-C" width="760" />
   <br />
-  <em>GunkDong running off 12V power, supplying 5V VBUS and dual-CAN link over USB-C to the GunkDiag handheld.</em>
+  <em>GunkDong running off 12V OBD-II power, supplying 5V VBUS and dual-CAN link over USB-C to the upcoming GunkDiag Handheld prototype.</em>
 </p>
 
-| Enclosure â€” Front | Enclosure â€” Back |
+| Enclosure — Front | Enclosure — Back |
 | :---: | :---: |
 | <img src="docs/images/dongle-frontside.jpg" alt="GunkDong frontside" width="380" /> | <img src="docs/images/dongle-backside.jpg" alt="GunkDong backside" width="380" /> |
 | **Internal ESP32-C6 + I-Bus / P-Bus Board** | **Internal J1962M OBD-II Pin Wiring** |
 | <img src="docs/images/dongle-board.jpg" alt="GunkDong internal circuit board" width="380" /> | <img src="docs/images/dongle-obd2-inside.jpg" alt="GunkDong internal OBD-II connector view" width="380" /> |
 <!-- GUNKDONG-GALLERY-END -->
 
+---
+
+## Critical Vehicle Scope, Wireless Flashing & K-Line Warnings
+
+> [!WARNING]
+> **1. Current Saab Vehicle Feature Coverage: `2003–2006 Saab 9-3` ONLY (`IN DEBUGGING / EXPERIMENTAL`)**  
+> Saab-specific standalone vehicle features (**Comfort Blinkers** and **ACC Start** on Page 2 of `GunkDongleStudio.exe`) currently target **2003–2006 Saab 9-3 (`33.3 kbps` I-Bus) ONLY** and are marked **`IN DEBUGGING (EXPERIMENTAL)`**. They pause automatically in `0 ms` whenever USB-C or any diagnostic scan tool is active, and can be wiped to `OFF` anytime via USB-C in `GunkDongleStudio.exe` or via the **3-second `BOOT` button (`GPIO9`) hardware factory reset**.
+
+> [!CAUTION]
+> **2. Bluetooth = Generic BLE ELM327 Diagnostics ONLY — DO NOT Flash ECUs Over Bluetooth!**  
+> Third-party phone/tablet Bluetooth (`Gunk Dongle-##`) provides **Generic BLE ELM327 v1.5 OBD-II diagnostics ONLY** (live sensor telemetry, gauges, and DTC read/clear in apps such as *Car Scanner ELM OBD2* and *Torque*).  
+> **NEVER attempt ECU or module flashing over Bluetooth.** Always use a verified USB-C data cable tested with the built-in 200-frame USB-C Cable Tester for ECU/module programming. Anyone attempting wireless flashing or experimental writes over Bluetooth does so strictly at their own risk; **John Benjamin Sanderson / Sanderson Tech LLC is NOT responsible** for bricked modules, interrupted flashes, or vehicle damage.
+
+> [!NOTE]
+> **3. K-Line Transceivers (OBD Pins 7 & 8) — Not Yet Functional**  
+> Dual K-Line transceivers (**OBD Pins 7 & 8**) are **not worked out 100% yet — do not expect K-Line to work until a future firmware update.** Dual-CAN (`500 kbps` P-Bus on OBD Pins 6/14 + `33.3 kbps / 83.3 kbps` Single-Wire CAN I-Bus on OBD Pin 1) is active today.
+
+---
+
+## 1. What's New in Gunk Dongle™ v2.0
+
+**Gunk Dongle™ (`GunkDong™`) v2.0** upgrades the ESP32-C6 dual-CAN OBD-II hardware interface into a **USB-First + Open Single-Client BLE 4.0+/5.0 multi-protocol automotive adapter**, paired with the standalone 3-page Windows companion app (**[`GunkDongleStudio.exe`](https://github.com/jbsanderson92/GunkDongleStudio)**) and a 32-bit **`GunkDongleJ2534.dll`** Pass-Thru driver:
+
+- **Prebuilt All-in-One v2.0.0 Bundle:** [`dist/GunkDongle_v2.0.0_Release.zip`](dist/GunkDongle_v2.0.0_Release.zip)
+  - `GunkDongleStudio.exe` — Standalone x64 Win32 C++17 3-page companion utility (preinstalled Windows `Bahnschrift` ICM2 dark UI, embedded 32-bit J2534 DLL + 32-bit WOW64 live self-test probe; zero Python, .NET, or external runtime DLLs required).
+  - `GunkDongleJ2534.dll` — 32-bit `__stdcall` SAE J2534-1 / GM J2534-2 (`04.04`) Pass-Thru driver for `Tech2Win`, `GlobalTIS` / `TIS2000` SPS, `TrionicCANFlasher`, and `T8Suite`.
+  - `firmware/GunkDongle_v2.0.0.merged.bin` (`0x0` full 4 MB flash image) & `firmware/GunkDongle_v2.0.0.app.bin` (`0x10000` app update image).
+- **Strict USB-First Priority + Automatic Open BLE 4.0+/5.0 Switching:** Wired USB-C immediately preempts Bluetooth with zero wireless contention, then automatically re-arms open **`Gunk Dongle-##`** BLE advertising `150 ms` after USB-C is closed or unplugged.
+- **Instant Zero-Reset COM Port Auto-Yield & Protocol Handoff:** When `GunkDongleStudio.exe` yields or closes the COM port (automatically on J2534 `PassThruOpen()` or window unfocus), the ESP32-C6 returns to `PROTO_IDLE_DETECT` in `< 1 ms` without pressing `RST` or unplugging USB-C—allowing immediate handoff to `TrionicCANFlasher`, `Tech2Win`, `SavvyCAN`, `FORScan`, or terminal tools.
+- **Custom Idle & Per-Protocol RGB LED Engine + Shared PWM Brightness:** Independent `Main LED` (`GPIO8` WS2812) and `BT Status LED` (`GPIO15`), shared `10%–100%` gamma/quadratic dimming, 3-state BLE LED behavior (`FLASH ON TX/RX`, `ALWAYS BLUE`, or stealth `OFF`), and 90-second `0 mA` parked-car deep LED blanking.
+- **Built-In 200-Frame USB-C Cable Tester & Live 32-Bit J2534 Self-Test:** Verifies USB-C data pairs (`32 B .. 1024 B`, `CRC-16` + `CRC-32`, RTT latency & throughput) and validates the registered 32-bit `WOW6432Node` J2534 Pass-Thru chain live on hardware before ECU work.
+- **3-Second Internal `BOOT` Button (`GPIO9`) Hardware Factory Reset:** Wipes experimental vehicle features (`Comfort Blinkers` & `ACC Start`) to `OFF`, restores factory LEDs and open Bluetooth (`ON`), and guards against the ESP32-C6 `GPIO9` strapping pin until button release.
+
+---
+
+## 2. USB-First Priority & Commercial Open BLE 4.0+ Switching
+
+`Gunk Dongle v2.0` runs on a 160 MHz `ESP32-C6` and enforces **strict wired USB-C priority** over 2.4 GHz Bluetooth LE across every operating scenario:
+
+| Connection Scenario | USB-C State | Bluetooth LE (`Gunk Dongle-##`) Behavior | Active Bus & CPU Owner |
+| :--- | :--- | :--- | :--- |
+| **1. Plugged into Windows / Linux / macOS PC (Active App)** | Active in any USB protocol (`Studio COBS`, `J2534`, `ELM327`, `SLCAN`, `GVRET`) | **Immediate Mute:** Stops BLE advertising & disconnects any connected phone (`LL_TERMINATE_IND`) | **100% PC USB-C CDC** (Exclusive bus & CPU priority for diagnostics and ECU/SPS flashing) |
+| **2. Plugged into Upcoming `GunkDiag™` Handheld (USB-C OTG)** | Active (`PROTO_COBS_NATIVE`) | **Immediate Mute:** Stops BLE advertising & disconnects any active BLE client | **100% USB-C OTG** (Native COBS, sub-ms latency, zero RF interrupts) |
+| **3. Unplugged in Car OBD-II `12 V` (or USB Session Closed)** | Idle (`PROTO_IDLE_DETECT`) | **Auto Re-Arm (`150 ms`):** Resumes open single-client BLE advertising as **`Gunk Dongle-XX`** (when `ble_enabled == 1`) | **Phone OBD-II App** (`0xFFF0` / `0xFFE0` Generic BLE ELM327 Diagnostics) *or upcoming GunkDiag Handheld* |
+
+- **Zero Passkey / Zero OS Pairing Friction:** Broadcasts standard commercial BLE 4.0+ OBD-II GATT services (`0xFFF0` Veepeak/Car Scanner, `0xFFE0` HM-10/LELink, and `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` COBS / NUS) using the factory public Bluetooth MAC so **Android (*Car Scanner ELM OBD2*, *Torque*)** and **iOS** apps connect directly inside the app without OS PIN popups.
+- **Strictly 1 Wireless Client at a Time:** Advertising stops as soon as one BLE client connects and resumes `150 ms` after disconnect.
+- **Zero Idle USB Serial Noise:** `[C6-BLE]` diagnostics are compiled out in production (`GD_BLE_SERIAL_DIAG = 0`) so zero stray bytes ever appear on USB-C Serial while waiting for host commands.
+
+---
+
+## 3. Auto-Detecting USB-C & BLE Protocol Matrix
+
+`Gunk Dongle v2.0` classifies incoming host traffic automatically with **zero physical switches, jumpers, or firmware re-flashing**:
+
+| # | Protocol Mode | Wire Signature / Transport | Supported Buses & Hardware Status | Compatible Software |
+| :---: | :--- | :--- | :--- | :--- |
+| **1** | **Native COBS Control & Telemetry** | `[COBS(0xA5 'G' 'D' ... CRC16)] + 0x00` over **USB-C CDC** (and BLE `6E400001-...`) | Simultaneous `TWAI0` `500k` P-Bus + `TWAI1` `33.3k/83.3k` SW-CAN (`12 V` HVWU), hardware `4,128 B` ISO-TP, 200-frame Cable Tester, NVS config | **[`GunkDongleStudio.exe`](https://github.com/jbsanderson92/GunkDongleStudio)** *(+ upcoming `GunkDiag™` Handheld)* |
+| **2** | **SAE J2534-1 / GM J2534-2 (`04.04`)** | `[0xA5, 0x5A, op, seq, len16, ..., CRC16]` over **USB-C CDC** via 32-bit `GunkDongleJ2534.dll` | `CAN`, `ISO15765` (`500k`), `SW_CAN_PS` & `SW_ISO15765_PS` (`33.3k`/`83.3k` + `SW_CAN_HV_TX` `12 V` wake), 16 hardware/ISO-TP filters, 10 periodic timers | **`Tech2Win`**, **`GlobalTIS` / `TIS2000` SPS**, **`TrionicCANFlasher`**, **`T8Suite`** |
+| **3** | **ELM327 v1.5 + STN1170** | `AT...` / `ST...` ASCII (`\r`) over **USB-C CDC** or **Open BLE 4.0+** (`0xFFF0`, `0xFFE0`, NUS) | **USB-C:** `STPX` burst CAN, `STP 61/63` & `STCSWM 0..3` SW-CAN + `12 V` HVWU.<br>**BLE:** **Generic OBD-II telemetry & DTCs ONLY (NO ECU flashing over BLE!)** | **BLE:** **`Car Scanner ELM OBD2`**, **`Torque`** (Diagnostics Only)<br>**USB-C:** **`TrionicCANFlasher`** (`OBDLink SX`), **`FORScan`** |
+| **4** | **Lawicel SLCAN** | `S6`/`S9`/`S3`/`O`/`L`/`C`/`t`/`T`/`w`/`V` ASCII (`\r`) over **USB-C CDC** | `S6` (`500 kbps` P-Bus), `S9` (`33.333 kbps` I-Bus), `S3` (`83.333 kbps` I-Bus), `w` (`12 V` HVWU pulse), raw CAN TX/RX | **`T7Suite`**, **`T8Suite`**, **`Just4Trionic`**, **`CANable` / `CANUSB` tools** |
+| **5** | **SavvyCAN GVRET Binary** | `0xE7, 0xE7` (`0xF1 ...`) binary framing over **USB-C CDC** | **Simultaneous Dual-Bus Capture & Injection:** `Bus 0` = `500 kbps` P-Bus, `Bus 1` = `33.333 kbps` SW-CAN I-Bus | **`SavvyCAN`** (*Add New Connection → GVRET Serial*) |
+| **6** | **Dual K-Line (`ISO 9141-2` / `KWP2000`)** | OBD `Pin 7` & `Pin 8` (`2x TLIN1027DRQ1`) | **IN DEVELOPMENT — NOT FUNCTIONAL YET:** Hardware & protocol plumbing are still being finalized; do not expect K-Line to work until a future update. | *Planned for future firmware update (`9-5` / `OG9-3` / K-Line ECUs)* |
+
+---
+
+## 4. `GunkDongleStudio.exe` v2.0 (3-Page Windows Companion & Smart COM Auto-Yield)
+
+Full Windows C++17 source code and standalone releases live in **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)** (and are bundled ready-to-run inside [`dist/GunkDongle_v2.0.0_Release.zip`](dist/GunkDongle_v2.0.0_Release.zip)).
+
+### Smart Dual COM Port Auto-Yield (Zero Cable Unplugging Between Apps)
+Windows allows only one program at a time to hold a `COMxx` handle. `GunkDongleStudio.exe` and `GunkDongleJ2534.dll` cooperate automatically so you never have to close Studio or unplug USB-C before launching another diagnostic tool:
+
+1. **Cooperative J2534 Preemption (`Local\GunkDongleYieldComPort`):** The instant any 32-bit J2534 app (`Tech2Win`, `TrionicCANFlasher`, `GlobalTIS SPS`) calls `PassThruOpen()`, `GunkDongleJ2534.dll` signals `Local\GunkDongleYieldComPort`. `GunkDongleStudio.exe` drops its `COM` handle in **`< 25 ms`** (returning the ESP32-C6 to `PROTO_IDLE_DETECT` in `< 1 ms`) and displays **`YIELDED TO J2534 DRIVER — CLICK CONNECT TO RESUME`**.
+2. **Smart Auto-Yield When Unfocused (`[✓] Auto-Yield COM`, `ON` by default):** Switching focus away from or minimizing `GunkDongleStudio.exe` (while no Cable Test or `.bin` flash is running) automatically closes the COM port (`IDLE (COM PORT FREE FOR OTHER TOOLS)`) so `SavvyCAN`, `FORScan`, or `PuTTY` can open `COMxx` immediately. Clicking back into Studio silently reconnects—or shows **`COMxx IN USE BY ANOTHER APP`** without annoying popups if another tool is still connected.
+
+---
+
+### Page 1 — `[ 1. DONGLE LEDS & TOOLS ]`
+
+<p align="center">
+  <img src="docs/images/studio-page1-leds-tools.png" alt="GunkDongleStudio v2.0 Page 1 - Dongle LEDs, BLE ELM327 Warning & 200-Frame USB-C Cable Tester" width="900" />
+</p>
+
+- **Dongle LEDs:** Configure `Main LED` (`ON/OFF`), `BT Status LED` (`ON/OFF` on `GPIO15`), 3-way `Main LED BLE Status` (`FLASH ON TX/RX` | `ALWAYS BLUE` | stealth `OFF`), shared `10%–100%` brightness dimming, `#RRGGBB` `Main LED Idle Color` with live preview, `STATIC` vs `PULSING` mode, `Blink w/ Comfort`, and 8-slot `Protocol LEDs`.
+- **Standalone Wireless & Pairing (`Open Single-Client BLE ELM327`):** Master `Dongle Bluetooth` (`ON/OFF`) toggle for standalone OBD-II use, `UNPAIR ALL PHONES`, and prominent BLE ELM327 diagnostics-only / no-wireless-flashing warning.
+- **Built-In 200-Frame USB-C Cable Tester:** Streams 200 ascending COBS echo frames (`32 B` to `1024 B`) with `CRC-16` and `IEEE CRC-32` verification, reporting `Min / Avg / Max` RTT latency, `KB/s` throughput, and a `PASS / WARN / FAIL` ECU/SPS flashing verdict.
+
+---
+
+### Page 2 — `[ 2. VEHICLE FEATURES ]` (`2003–2006 Saab 9-3 ONLY` • `[IN DEBUGGING]`)
+
+<p align="center">
+  <img src="docs/images/studio-page2-vehicle.png" alt="GunkDongleStudio v2.0 Page 2 - 2003-2006 Saab 9-3 Vehicle Features [IN DEBUGGING]" width="900" />
+</p>
+
+- **Strictly `2003–2006 Saab 9-3` (`33.3 kbps` I-Bus) ONLY — `[IN DEBUGGING / EXPERIMENTAL]`:**
+  - **Comfort Blinkers (`[IN DEBUGGING]`):** Tap-to-blink lane-change flash count (`2–7`), tap window (`250 / 350 / 450 ms`), opposite-tap cancel, highway `+2` flashes, hazard/latch abort, and exterior accompaniment / CHMSL options.
+  - **ACC Start (`[IN DEBUGGING]`):** Experimental `33.3 kbps` I-Bus climate startup presets (driver/passenger setpoints in `°F` or `°C`, fan speed, airflow, A/C, recirculation, cold defrost assist, seat heater, and coolant warmup stage).
+  - Automatically pauses in `0 ms` whenever USB-C is plugged into a computer or any diagnostic scan tool traffic is detected on the bus.
+
+---
+
+### Page 3 — `[ 3. DRIVERS & FIRMWARE ]` (32-Bit J2534 Installer, Live J2534 Tester & `.bin` Updater)
+
+<p align="center">
+  <img src="docs/images/studio-page3-drivers-firmware.png" alt="GunkDongleStudio v2.0 Page 3 - 32-Bit J2534 Driver Live Self-Test & ESP32-C6 Firmware Updater" width="900" />
+</p>
+
+- **32-Bit SAE J2534-1/-2 (`04.04`) Driver Manager & Live Tester:**
+  - Displays live `HKLM\Software\WOW6432Node\PassThruSupport.04.04\Gunk Dongle` registry status, installed `FunctionLibrary` path, and DLL version.
+  - **`INSTALL / REGISTER J2534 DRIVER`** & **`UNREGISTER J2534`** handle UAC elevation cleanly and install `GunkDongleJ2534.dll` into `%ProgramFiles(x86)%\GunkDiag\J2534\`.
+  - **How to Test J2534 (Two Safe Methods):**
+    1. **Built-In Live Self-Test (`TEST J2534 DRIVER (LIVE SELF-TEST)` on Page 3):** Studio auto-yields `COMxx` and launches 32-bit WOW64 `GunkDongleJ2534Probe32.exe`, which loads the registered `WOW6432Node` `GunkDongleJ2534.dll` exactly like `Tech2Win` and `TrionicCANFlasher` and verifies `PassThruOpen` → `PassThruReadVersion` → `PassThruIoctl(READ_VBATT)` → `PassThruConnect(CAN, 500000)` → `PassThruConnect(ISO15765, 500000)` → `PassThruStartMsgFilter(FLOW_CONTROL)` → `PassThruDisconnect` → `PassThruClose`.
+    2. **Read-Only ECU Check in `TrionicCANFlasher`:** Open `TrionicCANFlasher` → set **Adapter Type** to **`J2534`** → select **`Gunk Dongle`** → click **`Get ECU Info`** (safe read-only verification).
+- **Zero-Dependency ESP32-C6 `.bin` Firmware Updater:** Flashes `.app.bin` (`0x10000`) or `.merged.bin` (`0x00000`) over USB-C directly from C++ with automatic reboot and post-flash verification.
+
+---
+
+## 5. 3-Second `BOOT` Button (`GPIO9`) Hardware Factory Reset
+
+To wipe experimental vehicle features to `OFF` or recover open Bluetooth / LED defaults without a PC:
+
+1. **Power the Dongle:** Plug `Gunk Dongle` into `5 V` USB-C power or vehicle OBD-II (`+12 V`) and wait at least **`0.5 seconds`** after boot (`500 ms` boot-arming guard).
+2. **Hold `BOOT` (`GPIO9`) for `3.0 Seconds`:** Open the case and hold the ESP32-C6 SuperMini's onboard **`BOOT`** tactile button (`GPIO9`, active-LOW):
+   - **`0.5 s – 3.0 s`:** Both `GPIO8` (WS2812 RGB) and `GPIO15` (BT LED) blink a **fast unmuted Amber warning** (bypassing any user LED mute). Releasing before `3.0 s` cancels cleanly.
+3. **Wait for Bright Green (`3.0 s`):** At `3.0 seconds`, NVS resets to safe out-of-box factory defaults:
+   - **`Comfort Blinkers = OFF`** & **`ACC Start = OFF`** (all autonomous vehicle timers halted immediately).
+   - **Dongle LEDs Restored:** `Main LED = ON`, `BT Status LED = ON`, `Main LED BLE Status = Flash on TX/RX`, `Brightness = 100%`, `Idle Mode = Static`, factory emerald/protocol colors.
+   - **Bluetooth Restored:** `Dongle Bluetooth = ON`, open single-client mode, saved BLE bonds cleared (`ble_store_clear()`).
+4. **Release `BOOT` to Reboot (`GPIO9` Strapping-Pin Guard):** `GPIO8` pulses **bright Green** until you release `BOOT` (`GPIO9 == HIGH` continuously for `60 ms`), ensuring the ESP32-C6 never accidentally enters ROM Download Mode on restart.
+
+---
+
 <!-- GUNKDONG-MASTER-PINOUT-START -->
-## Master Wiring Pinout (`ESP32-C6 SuperMini`)
+## 6. Hardware Pinout (`gunkdong_pins.h`), BOM & RF Assembly Guidelines
 
-One universal `GunkDong` firmware binary supports both **Saab 9-3 NG (`9440`, 2003â€“2011) Dual-CAN (`P-Bus` + `I-Bus`)** builds and full **Dual-CAN + Dual K-Line** builds. If the optional `TLIN1027DRQ1` K-Line stage is omitted, `GunkDong` detects `KLINE_UNPOPULATED` at boot and operates cleanly in pure Dual-CAN mode with zero firmware changes.
+One universal `GunkDong v2.0.0` firmware binary runs on **Dual-CAN (`P-Bus` + `I-Bus`)** hardware builds as well as boards populated with optional `TLIN1027DRQ1` K-Line transceivers *(note: K-Line firmware/transceiver support is still in development and not yet functional)*.
 
-### 1. ESP32-C6 SuperMini Master GPIO Map
+<p align="center">
+  <a href="images/gunkdong_wiring_diagram.svg">
+    <img src="images/gunkdong_wiring_diagram.svg" width="100%" alt="GunkDong ESP32-C6 Dual-CAN + 12V HVWU + Optional Dual TLIN1027DRQ1 K-Line Wiring Schematic">
+  </a>
+</p>
 
-With the SuperMini's onboard USB-C port facing **up**, pins `20, 19, 18, 14` sit along the **right edge** with `5V, GND, 3V3`, and pins `0, 1, 2, 3, 6, 7` sit along the **left edge**:
+> **Full Pin-by-Pin Schematics & Passive Values:** See **[`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md)** for complete `VP230` / `TJA1051T/3`, `TH8056KDC` / `NCV7356`, and power protection tables.
 
-| ESP32-C6 Pin | Firmware Macro | Signal / Bus Role | Destination Connection | Build Scope |
+### A. ESP32-C6 SuperMini Master GPIO Map (`gunkdong_pins.h`)
+
+| ESP32-C6 Pin | Firmware Macro | Signal / Bus Role | Destination Connection | Build Status |
 | :--- | :--- | :--- | :--- | :--- |
 | **`GPIO20`** (Right) | `PIN_PBUS_TX` | `TWAI0 TX` (`500 kbps` P-Bus) | `VP230` Pin 1 (`D` / `CTX`) **or** `TJA1051T/3` Pin 1 (`TXD`) | **Required (P-Bus)** |
 | **`GPIO19`** (Right) | `PIN_PBUS_RX` | `TWAI0 RX` (`500 kbps` P-Bus) | `VP230` Pin 4 (`R` / `CRX`) **or** `TJA1051T/3` Pin 4 (`RXD`) | **Required (P-Bus)** |
 | **`GPIO18`** (Right) | `PIN_IBUS_TX` | `TWAI1 TX` (`33.3k / 83.3k` I-Bus) | `TH8056` / `NCV7356` `TxD` (`SOIC-8` Pin 1 / `SOIC-14` Pin 2) | **Required (I-Bus)** |
-| **`GPIO14`** (Right) | `PIN_IBUS_RX` | `TWAI1 RX` (`33.3k / 83.3k` I-Bus) | `TH8056` / `NCV7356` `RxD` **+ `4.7 kÎ© â€“ 10 kÎ©` pull-up to `3V3`** | **Required (I-Bus)** |
+| **`GPIO14`** (Right) | `PIN_IBUS_RX` | `TWAI1 RX` (`33.3k / 83.3k` I-Bus) | `TH8056` / `NCV7356` `RxD` **+ `4.7 kΩ – 10 kΩ` pull-up to `3V3`** | **Required (I-Bus)** |
 | **`GPIO2`** (Left) | `PIN_SWCAN_M0` | SW-CAN `MODE0` | `TH8056` / `NCV7356` `MODE0` (`SOIC-8` Pin 2 / `SOIC-14` Pin 3) | **Required (I-Bus)** |
-| **`GPIO3`** (Left) | `PIN_SWCAN_M1` | SW-CAN `MODE1` (`12V HVWU`) | `TH8056` / `NCV7356` `MODE1` (`SOIC-8` Pin 3 / `SOIC-14` Pin 4) | **Required (I-Bus)** |
-| **`GPIO0`** (Left) | `PIN_VBAT_ADC` | Car battery sense (`ATRV` / guard) | Midpoint of `100 kÎ©` (to `+12V_IN`) and `22 kÎ©` (to `GND`) divider | Recommended |
-| **`GPIO8`** (Onboard) | `PIN_STATUS_RGB` | Onboard `WS2812` RGB status LED | Pre-wired onboard â€” leave header pin `8` unconnected (`NC`) | Built-in |
-| **`GPIO12 / 13`** | Native USB `D- / D+` | `COBS_NATIVE` / `SLCAN` / `ELM327` | Pre-wired to onboard SuperMini USB-C receptacle | Built-in |
-| **`3V3`** (Right) | `3.3V` Logic Rail | Regulated `3.3V` supply | `VP230` Pin 3 `VCC` (or `TJA1051T/3` Pin 5 `VIO`) + `RxD` pull-up | **Required** |
-| **`5V`** (Right) | `5V / VBUS` Rail | Shared with USB-C `VBUS` | `5.0V` buck output *(Handheld mode)* **or** `TJA1051T/3` Pin 3 `VCC` | Mode-dependent |
-| **`GND`** (Right) | Common Ground | Star ground reference | OBD Pins 4 & 5, transceiver `GND`s, buck `GND`, `22 kÎ©` divider leg | **Required** |
-| **`GPIO16`** (Right) | `PIN_KLINE_TX` | Shared K-Line UART `TXD` | `TLIN1027DRQ1` #1 & #2 Pin 4 (`TXD`) *(leave `NC` for CAN-only)* | Optional K-Line |
-| **`GPIO17`** (Right) | `PIN_KLINE7_RX` | K-Line #1 UART `RXD` (OBD Pin 7) | `TLIN1027DRQ1` #1 Pin 1 (`RXD`) *(leave `NC` for CAN-only)* | Optional K-Line |
-| **`GPIO1`** (Left) | `PIN_KLINE7_EN` | K-Line #1 Enable (OBD Pin 7) | `TLIN1027DRQ1` #1 Pin 2 (`EN`) *(leave `NC` for CAN-only)* | Optional K-Line |
-| **`GPIO7`** (Left) | `PIN_KLINE8_RX` | K-Line #2 UART `RXD` (OBD Pin 8) | `TLIN1027DRQ1` #2 Pin 1 (`RXD`) *(leave `NC` for CAN-only)* | Optional K-Line |
-| **`GPIO6`** (Left) | `PIN_KLINE8_EN` | K-Line #2 Enable (OBD Pin 8) | `TLIN1027DRQ1` #2 Pin 2 (`EN`) *(leave `NC` for CAN-only)* | Optional K-Line |
-
----
-
-### 2. J1962M 16-Pin OBD-II Male Plug Pinout
-
-| OBD-II Pin | Saab Vehicle Signal | Internal `GunkDong` Connection | Build Scope |
-| :---: | :--- | :--- | :--- |
-| **Pin 1** | **I-Bus (`SW-CAN`, `33.333 / 83.333 kbps`)** | `TH8056` / `NCV7356` **`CANH`** (plus `6.49 kÎ©` leg to `LOAD`) | **Required (`NG9-3`)** |
-| **Pin 4** | **Chassis Ground** | Bridge directly to **OBD Pin 5** and connect to star **`GND`** | **Required** |
-| **Pin 5** | **Signal Ground** | Bridge directly to **OBD Pin 4** and connect to star **`GND`** | **Required** |
-| **Pin 6** | **P-Bus `CANH` (`HS-CAN`, `500 kbps`)** | `VP230` / `TJA1051T/3` **Pin 7 (`CANH`)** | **Required (`NG9-3`)** |
-| **Pin 14** | **P-Bus `CANL` (`HS-CAN`, `500 kbps`)** | `VP230` / `TJA1051T/3` **Pin 6 (`CANL`)** | **Required (`NG9-3`)** |
-| **Pin 16** | **`+12V` Battery (`+30` Constant)** | `1Aâ€“2A` fuse â†’ `SS24` Schottky diode (stripe to `+12V_IN`) | **Required** |
-| **Pin 7** | Primary K-Line (`ISO 9141-2` / `KWP2000`) | `TLIN1027DRQ1` #1 `LIN` bus node *(leave `NC` for CAN-only)* | Optional (`9-5` / `OG9-3` / Xenon) |
-| **Pin 8** | Secondary Saab Body / Chassis K-Line | `TLIN1027DRQ1` #2 `LIN` bus node *(leave `NC` for CAN-only)* | Optional (`9-5` / `OG9-3` / Xenon) |
-| **Pins 2, 3, 9â€“13, 15** | Unused | Leave unconnected (`NC`) | Unused |
-
----
-
-### 3. P-Bus High-Speed CAN Transceiver (`TWAI0`, `500 kbps`)
-
-> [!IMPORTANT]
-> **Remove any `120 Î©` (`121`) termination resistor across `CANH` and `CANL` on breakout modules.** The Saab 9-3 P-Bus is already terminated at `60 Î©` (`2 Ã— 120 Î©`) inside the vehicle harness; adding a third `120 Î©` resistor loads the bus down to `40 Î©`.
-
-| SOIC-8 Pin | Option A: `SN65HVD230` (`VP230`, `3.3V`-Only) | Option B: `TJA1051T/3` (`5V` Drive + `3.3V VIO`) |
-| :---: | :--- | :--- |
-| **Pin 1** | `D` (`CTX`) â†’ ESP32-C6 **`GPIO20`** | `TXD` â†’ ESP32-C6 **`GPIO20`** |
-| **Pin 2** | `GND` â†’ Common **`GND`** | `GND` â†’ Common **`GND`** |
-| **Pin 3** | `VCC` â†’ ESP32-C6 **`3V3` ONLY** *(never `5V`!)* + `100 nF` cap to `GND` | `VCC` â†’ **`5V` rail** + `100 nF` ceramic cap to `GND` |
-| **Pin 4** | `R` (`CRX`) â†’ ESP32-C6 **`GPIO19`** | `RXD` â†’ ESP32-C6 **`GPIO19`** |
-| **Pin 5** | `Vref` â†’ Leave unconnected (`NC`) | `VIO` â†’ ESP32-C6 **`3V3`** + `100 nF` cap to `GND` *(must be `/3` suffix)* |
-| **Pin 6** | `CANL` â†’ **OBD-II Pin 14** *(no `120 Î©` termination)* | `CANL` â†’ **OBD-II Pin 14** *(no `120 Î©` termination)* |
-| **Pin 7** | `CANH` â†’ **OBD-II Pin 6** *(no `120 Î©` termination)* | `CANH` â†’ **OBD-II Pin 6** *(no `120 Î©` termination)* |
-| **Pin 8** | `Rs` â†’ **`GND`** (or breakout's `10 kÎ©` slope resistor to `GND`) | `S` (Silent) â†’ Tie directly to **`GND`** |
-
----
-
-### 4. I-Bus Single-Wire CAN Transceiver (`TWAI1`, `33.333 / 83.333 kbps` + `12V HVWU`)
-
-> [!WARNING]
-> **Verify `SOIC-8` vs. `SOIC-14` package pin numbers before applying `12V`.** On the **8-pin `SOIC-8`** (`TH8056` 8-pin / `NCV7356D1G`), **`VBAT` is Pin 5**. On the **14-pin `SOIC-14`** (`TH8056KDC` / `NCV7356D2G`), **`VBAT` is Pin 10** and Pin 5 is the `3.3V RxD` logic output.
-
-| Signal | `SOIC-8` Pin | `SOIC-14` Pin | Wiring & Required Passive Components |
-| :--- | :---: | :---: | :--- |
-| **`TxD`** | **Pin 1** | **Pin 2** | ESP32-C6 **`GPIO18`** |
-| **`MODE0`** | **Pin 2** | **Pin 3** | ESP32-C6 **`GPIO2`** (`MODE0=1, MODE1=1` Normal; `MODE0=1, MODE1=0` `83.3k` High-Speed) |
-| **`MODE1`** | **Pin 3** | **Pin 4** | ESP32-C6 **`GPIO3`** (`MODE0=0, MODE1=1` drives `12V` High-Voltage Wake-Up on `CANH`) |
-| **`RxD`** | **Pin 4** | **Pin 5** | ESP32-C6 **`GPIO14`** **+ external pull-up resistor to `3V3`** (`4.7 kÎ© â€“ 10 kÎ©` ideal; `2.2 kÎ© â€“ 15 kÎ©` valid; open-drain output) |
-| **`VBAT`** | **Pin 5** | **Pin 10** | Protected **`+12V_IN`** + `100 nF` & `1 ÂµF` (`50V`) ceramic caps to `GND` *(never place a series resistor on `VBAT`; `TH8056` requires full `12V` to transmit SW-CAN dominant bits and `HVWU` pulses)* |
-| **`LOAD`** | **Pin 6** | **Pin 11** | **`6.49 kÎ©` (`1%`, `0.25W`; `6.2 kÎ© â€“ 6.8 kÎ©` prototype tolerance) resistor across `LOAD` and `CANH`** *(never ground `LOAD`)* |
-| **`CANH`** | **Pin 7** | **Pin 12** | **OBD-II Pin 1** + other leg of `6.49 kÎ©` resistor from `LOAD` *(optional `100â€“220 pF` EMC cap to `GND`)* |
-| **`GND`** | **Pin 8** | **Pins 1, 7, 8, 14** | Common **`GND`** *(bridge all four `GND` pins together on `SOIC-14`)* |
-| **`INH` / `NC`** | â€” | **Pins 6, 9, 13** | Leave unconnected (`NC`) |
-
----
-
-### 5. `+12V_IN` Protection, `VBAT` Sense & `5V` Power Configurations
-
-1. **Protected `+12V_IN` Input Stage (All Builds):**
-   * **OBD-II Pin 16 (`+12V`)** â†’ `1Aâ€“2A` fuse / polyfuse â†’ **`SS24`** (`2A 40V` Schottky diode, cathode/stripe forms **`+12V_IN`**) â†’ optional **`SMBJ24A`** `24V` load-dump TVS diode to `GND`.
-   * **`+12V_IN`** must always feed `TH8056` / `NCV7356` **`VBAT`** (even on laptop-powered builds).
-2. **`VBAT` ADC Divider (`GPIO0` â€” Recommended):**
-   * **`100 kÎ©`** from `+12V_IN` to **`GPIO0`**, and **`22 kÎ©`** (plus optional `100 nF` filter cap) from **`GPIO0`** to **`GND`**. Scales `12.60V` to `2.27V` (`14.40V` alternator charging to `2.60V`) for live `GunkDiag` voltage telemetry, `ATRV`, and the `11.80V` ECU flasher pre-flight lock.
-3. **Select One `5V` Rail Topology:**
-   * **Config A â€” Batteryless Handheld Power-Out Build (`GunkDiag` Waveshare ESP32-P4 / `ES3C35P`):** Wire `+12V_IN` and `GND` into a **`12V-to-5V` (`1.5Aâ€“2A`) buck converter**, verify **`5.0V`** output with a multimeter first, and connect buck `5V OUT` to the SuperMini's **`5V`** pin. Because the SuperMini bridges its `5V` pin directly to USB-C `VBUS`, plugging into the car powers both `GunkDong` and the `GunkDiag` handheld over a single passive USB-C 2.0 cable.
-   * **Config B â€” Dedicated Windows Laptop Build (`TrionicCANFlasher` / `Tech2Win` / `SavvyCAN`):** Omit the `12V-to-5V` buck converter and leave the SuperMini's `5V` pin disconnected (unless feeding `TJA1051T/3` Pin 3 `VCC`). The laptop powers the ESP32-C6 over USB-C while `+12V_IN` powers `TH8056 VBAT`.
+| **`GPIO3`** (Left) | `PIN_SWCAN_M1` | SW-CAN `MODE1` (`12 V HVWU`) | `TH8056` / `NCV7356` `MODE1` (`SOIC-8` Pin 3 / `SOIC-14` Pin 4) | **Required (I-Bus)** |
+| **`GPIO0`** (Left) | `PIN_VBAT_ADC` | Car battery sense (`ATRV` / guard) | Midpoint of `100 kΩ` (to `+12V_IN`) and `22 kΩ` (to `GND`) divider | Recommended |
+| **`GPIO8`** (Onboard) | `PIN_STATUS_RGB` | Onboard `WS2812` RGB status LED | Pre-wired onboard — leave header pin `8` unconnected (`NC`) | Built-in |
+| **`GPIO15`** (Onboard) | `PIN_BLE_STATUS_LED` | Dedicated `GPIO15` Blue BT Status LED | Pre-wired onboard (`5 kHz` LEDC PWM dimmed) — leave pin `15` `NC` | Built-in |
+| **`GPIO9`** (Onboard) | `PIN_FACTORY_RESET_BTN` | Onboard `BOOT` Tactile Button | Active-LOW (`INPUT_PULLUP`); `3.0 s` hold triggers hardware Factory Reset | Built-in |
+| **`GPIO12 / 13`** | Native USB `D- / D+` | USB-C Serial/JTAG (`VID_303A`) | Pre-wired to onboard SuperMini USB-C receptacle | Built-in |
+| **`3V3`** (Right) | `3.3V` Logic Rail | Regulated `3.3 V` supply | `VP230` Pin 3 `VCC` (or `TJA1051T/3` Pin 5 `VIO`) + `RxD` pull-up | **Required** |
+| **`5V`** (Right) | `5V / VBUS` Rail | Shared with USB-C `VBUS` | `5.0 V` buck output **or** `TJA1051T/3` Pin 3 `VCC` | Mode-dependent |
+| **`GND`** (Right) | Common Ground | Star ground reference | OBD Pins 4 & 5, transceiver `GND`s, buck `GND`, `22 kΩ` divider leg | **Required** |
+| **`GPIO16, 17, 1, 7, 6`** | `PIN_KLINE_*` | Dual K-Line (`OBD Pins 7 & 8`) | Optional `2x TLIN1027DRQ1` *(leave `NC` for CAN-only; **in development / not yet functional**)* | In Development |
 
 > [!CAUTION]
-> **DIY `5V` Buck Backfeed Warning:** On an off-the-shelf ESP32-C6 SuperMini with a `12V-to-5V` buck converter hardwired directly to the `5V` pin, **always unplug `GunkDong` from car `12V` / OBD-II before plugging USB-C into a Windows PC or laptop** so the buck converter and PC USB host never fight over `5V VBUS`. (Custom PCB revisions add an ideal-diode / USB power-mux stage to isolate `VBUS` automatically.)
+> **DIY `5 V` Buck Backfeed Warning:** On an off-the-shelf ESP32-C6 SuperMini with a `12V-to-5V` buck converter wired directly to the `5V` pin, **always unplug `GunkDong` from vehicle `12 V` / OBD-II before plugging USB-C into a PC or laptop** so the buck converter and PC USB host never fight over `5V VBUS`.
 
----
-
-### 6. Arduino IDE Flash Settings (`GunkDong.ino`)
-
-Flash using **`esp32` by Espressif Systems (`v3.3.12+`)** with `12V` OBD power disconnected:
-
-* **Board:** `ESP32C6 Dev Module`
-* **USB CDC On Boot:** `Enabled` *(mandatory â€” leaving Disabled routes `Serial` to `GPIO16/17` instead of USB-C)*
-* **CPU Frequency:** `160MHz (WiFi)`
-* **Flash Size / Mode:** `4MB (32Mb)` / `QIO` / `80MHz`
-* **Partition Scheme:** `Default 4MB with spiffs (1.2MB APP/1.5MB SPIFFS)`
-* **Core Debug Level:** `None` *(prevents ESP-IDF log text from corrupting binary `COBS_NATIVE` / `J2534` frames)*
+### B. 2.4 GHz BLE RF & SuperMini Mechanical Assembly Guidelines
+1. **`6–10 mm` Ceramic Chip Antenna Keep-Out Zone:** Keep ground pours, `12V-to-5V` buck inductors, and OBD wires at least `6–10 mm` clear of the SuperMini's onboard `C3` 2.4 GHz ceramic chip antenna.
+2. **`31 mm` Quarter-Wave Monopole Wire Option:** In tight OBD-II shells, the SMD chip antenna can be replaced with a `31.0 mm` (`λ/4` @ 2.44 GHz) insulated `26–30 AWG` wire routed along the plastic shell perimeter away from magnetics.
+3. **Protect the `40.000 MHz` Crystal Near the Charger LED:** To mute the SuperMini's always-on charger LED, dab it with opaque black acrylic/liquid electrical tape rather than prying or overheating next to the adjacent `40.000 MHz` crystal can.
 <!-- GUNKDONG-MASTER-PINOUT-END -->
 
-## 1. Overview
+---
 
-**GunkDong™ (`Gunk Dongle™`)** is a clean-room **dual-CAN (`TWAI0` + `TWAI1`) + optional dual K-Line (`OBD Pin 7 & Saab Pin 8`)** `ESP32-C6` USB-C vehicle diagnostic and ECU flashing interface built for **[`GunkDiag™`](https://github.com/jbsanderson92/GunkDiag)** touch handhelds and Windows automotive suites:
+## 7. Planned Future Updates & Vehicle Roadmap
 
-- **Simultaneous Dual On-Chip Hardware CAN (`esp_twai_onchip.h`):**
-  - **`TWAI0` — High-Speed P-Bus (`500 kbps` ISO 11898-2, OBD Pins 6 & 14):** `GPIO20` (`TX`) / `GPIO19` (`RX`) via `VP230` (`SN65HVD230`) or `TJA1051T/3` (`120 Ω` removed) for `Trionic 8`, `Trionic 7`, `TCM`, `ESP`, `CIM`, `AHL`, `EHPS`, and `RDCM`.
-  - **`TWAI1` — Single-Wire I-Bus (`33.333 / 83.333 kbps` GMW3089 SW-CAN, OBD Pin 1):** `GPIO18` (`TX`) / `GPIO14` (`RX`) via `TH8056KDC` / `NCV7356` with hardware `GPIO2` (`M0`) + `GPIO3` (`M1`) mode control for **`12 V` High-Voltage Wake-Up (`HVWU`, `0x100` + `150 ms` settle)** and `83.333 kbps` high-speed flashing.
-- **Optional Electronic Dual K-Line (`2x TI TLIN1027DRQ1`, OBD Pin 7 & Saab Pin 8):**
-  - Dedicated solid-state transceivers (~$0.76/each in quantity) for **OBD Pin 7** (`GPIO1` `EN`, `GPIO17` `RX`) and **Saab OBD Pin 8** (`GPIO6` `EN`, `GPIO7` `RX`) sharing `GPIO16` `TX` on `Serial1` — supporting **KWP2000 Fast Init**, **ISO 9141-2 / KWP 5-Baud Slow Init**, `P4` inter-byte pacing, and automatic half-duplex TX echo stripping.
-  - **Completely optional:** Unneeded for 2003–2011 Saab 9-3 NG (`9440`). Intended for **1998–2010 Saab 9-5 (`9600`, including 2006–2010 facelift)**, **1998–2003 OG 9-3 (`9400`)**, and other ISO 9141-2 / KWP2000 cars. Auto-detected at runtime so NG9-3 CAN-only builds remain 100% unaffected.
-- **Seamless 4-Protocol USB Auto-Detector (Zero Switches, Zero Re-Flashing):**
-  - Automatically detects and hot-switches across **`COBS_NATIVE`** (`GunkDiag™` handhelds & Windows J2534 `.dll` with hardware-timed on-dongle ISO-TP up to `4,095 B`), **`ELM327 v1.4b / STN1170`** (`STPX`, `STBR 2000000`, `STP 61`, `STCSWM 0..3`, `ATKL 7/8/0`), **`GVRET_BINARY`** (`SavvyCAN` simultaneous dual-bus logger), and **`SLCAN_ASCII`** (`Lawicel` + `Just4Trionic` `w` HVWU).
-- **Zero External Libraries Required:** Opens and compiles directly in **Arduino IDE 2.x** using only the official Espressif `esp32` core (`v3.3.0+`).
+Active ongoing development for upcoming **Gunk Dongle** & **Gunk Dongle Studio** updates includes:
 
-<p align="center">
-  <a href="images/gunkdong_wiring_diagram.svg">
-    <img src="images/gunkdong_wiring_diagram.svg" width="100%" alt="GunkDong v1.0 Complete ESP32-C6 Dual-CAN + 12V HVWU + Optional Dual TLIN1027DRQ1 K-Line Wiring Schematic">
-  </a>
-</p>
-
-> **Full Pin-by-Pin Schematics & Passive Values:** See **[`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md)** for complete `VP230`, `TH8056KDC`, power supply, and optional `2x TLIN1027DRQ1` K-Line tables.
+- **Expanded Saab Platform Coverage:**
+  - **2007–2014 Saab 9-3** *(facelift NG9-3 interior/instrument bus architecture)*
+  - **1998–2003 Saab 9-3 (OG9-3)**
+  - **1998–2010 Saab 9-5**
+- **EXTRA SID UNIT FUNCTIONALITY ON 9-3 2007–2014 *(and Cadillac BLS)*:**
+  - Clean-room, plug-and-play OBD-II integration surfacing hidden internal vehicle telemetry (boost, coolant/intake temperatures, battery/charging data, torque/power readouts, DPF/regeneration metrics on diesel models, and live diagnostic values) directly on the factory dashboard **SID (Saab Information Display)** with zero wiring modifications.
+- **2007–2014 Convenience Features Coming Soon:**
+  - **Comfort Turn Signals**
+  - **High Middle Brake — 3 Blink Hold**
+  - **ACC Start**
+- **Dual K-Line (`ISO 9141-2` / `KWP2000`) Completion:** Finishing and validating OBD Pin 7 & Saab Pin 8 K-Line transceiver communication across legacy modules.
+- **Upcoming `GunkDiag™` Handheld Launch:** Standalone touchscreen diagnostic handheld currently in private development (`Gunk Dongle v2.0` already speaks its native wire protocol).
 
 ---
 
-## 2. Arduino IDE 2.x Build & Flash Guide (Zero External Libraries)
+## 8. Building from Source
 
-`GunkDong` is structured as a flat multi-tab Arduino sketch inside [`firmware/GunkDong/`](firmware/GunkDong/) (`GunkDong.ino` + sibling `.h`/`.cpp` tabs) so downloading `GunkDong-main.zip` from GitHub opens directly in **Arduino IDE 2.x** with **zero folder-rename errors**, **zero third-party library installs**, and **zero custom compiler flags**.
+### A. ESP32-C6 Firmware (`firmware/GunkDong/GunkDong.ino`)
+Compiles directly in **Arduino IDE 2.x** or **`arduino-cli`** with **zero third-party libraries** using **`esp32` by Espressif Systems (`v3.3.12+`)**:
+```powershell
+arduino-cli compile --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,PartitionScheme=huge_app firmware/GunkDong
+```
 
-### Step-by-Step Compilation & Upload
-1. **Install Arduino IDE 2.x** from [arduino.cc/en/software](https://www.arduino.cc/en/software).
-2. Open **File → Preferences**, paste the official Espressif Boards Manager URL into **Additional boards manager URLs**, and click **OK**:
-   ```text
-   https://espressif.github.io/arduino-esp32/package_esp32_index.json
-   ```
-3. Open **Tools → Board → Boards Manager…**, search for **`esp32`**, and install **`esp32` by Espressif Systems version `3.3.0` or newer** (tested on `v3.3.12`, which includes ESP-IDF v5.5 `esp_twai_onchip.h` dual-TWAI support).
-4. Open [`firmware/GunkDong/GunkDong.ino`](firmware/GunkDong/GunkDong.ino) in Arduino IDE 2.x.
-5. Configure the **Tools** menu to these exact settings:
-   - **Board:** `ESP32C6 Dev Module`
-   - **USB CDC On Boot:** `Enabled` *(critical — routes `Serial` over native USB-C `HWCDC` with 8 KB non-blocking buffers)*
-   - **Flash Size:** `4MB (32Mb)` *(compatible with both 4 MB `ESP32-C6` SuperMini boards and 8 MB `ESP32-C6-WROOM-1-N8` custom PCBs)*
-   - **Partition Scheme:** `Default 4MB with spiffs`
-6. Plug your `ESP32-C6` into your computer via USB-C (**disconnected from car `+12 V` if wired with a switchless `5 V` buck!**), select its **Port**, and click **Upload (→)**.
-
-### One-Line CLI Compile (`arduino-cli`) & Prebuilt Release Binary
-- **Prebuilt Binary:** [`releases/gunkdong_c6_v1.0.bin`](releases/gunkdong_c6_v1.0.bin)
-- **CLI Build Command:**
-  ```powershell
-  arduino-cli compile --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,FlashSize=4M firmware/GunkDong
-  ```
+### B. Windows Companion App & 32-Bit J2534 Driver
+Clone **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)** and run `build_windows.ps1` with `LLVM-MinGW` (`x86_64-w64-mingw32-g++` + `i686-w64-mingw32-gcc`).
 
 ---
 
-## 3. Hardware Build Tiers & Power Options Summary
+## 9. Legal, Licensing, Liability Limitation & Trademark Non-Affiliation Notice
 
-### A. Core NG9-3 Dual-CAN Build (`VP230` + `TH8056KDC`)
-Covers 100% of **2003–2011 Saab 9-3 NG (`9440`)** P-Bus + I-Bus modules:
-- **`TWAI0` (`P-Bus` `500 kbps`):** `GPIO20` (`TX`), `GPIO19` (`RX`) → `VP230` (**desolder onboard `120 Ω` resistor!**) → OBD `Pins 6 & 14`.
-- **`TWAI1` (`I-Bus` `33.333 / 83.333 kbps` + `12 V` HVWU):** `GPIO18` (`TX`), `GPIO14` (`RX` + **`10 kΩ` pull-up to `3V3`**), `GPIO2` (`MODE0`), `GPIO3` (`MODE1`) → `TH8056KDC` (+ **`6.49 kΩ` `1%`** between `Pin 6 CANH` and `Pin 5 LOAD`, `Pin 7 VBAT` via reverse diode to OBD `Pin 16 +12 V`) → OBD `Pin 1`.
-- **Switchless `5 V` Buck Handheld Default:** `12 V` → `5 V` (`>= 1.5 A`) buck output wired to `ESP32-C6 5V` powers a `GunkDiag™` handheld directly over USB-C.
-  - > **WARNING — NEVER CONNECT CAR `12 V` AND A LAPTOP SIMULTANEOUSLY ON A SWITCHLESS `5 V`-BUCK HANDHELD-WIRED UNIT!**
-- **Wiring for Windows Laptop Use Instead:** Omit the `5 V` buck regulator (or isolate it with a `HANDHELD` / `PC` SPDT switch) while keeping `TH8056KDC Pin 7 (VBAT)` fed from OBD `Pin 16` (`+12 V`) via diode. Uses the **exact same `gunkdong_c6_v1.0.bin` firmware**.
-
-### B. Optional Dual K-Line Expansion (`2x TI TLIN1027DRQ1`, OBD Pin 7 & Saab Pin 8)
-Optional ~$0.76/chip add-on primarily for **1998–2010 Saab 9-5 (`9600`, incl. 2006–2010 facelift)**, **1998–2003 OG 9-3 (`9400`)**, and ISO 9141-2 / KWP2000 vehicles:
-- **`TLIN1027DRQ1 #1` (OBD Pin 7):** `Pin 1 RXD` → `GPIO17` (+ `4.7 kΩ` to `3V3`), `Pin 2 EN` → `GPIO1`, `Pin 4 TXD` → `GPIO16`, `Pin 6 LIN` → OBD `Pin 7` (+ series diode + `510 Ω 0.5 W` to `+12 V`).
-- **`TLIN1027DRQ1 #2` (Saab Pin 8):** `Pin 1 RXD` → `GPIO7` (+ `4.7 kΩ` to `3V3`), `Pin 2 EN` → `GPIO6`, `Pin 4 TXD` → `GPIO16`, `Pin 6 LIN` → OBD `Pin 8` (+ series diode + `510 Ω 0.5 W` to `+12 V`).
-- Full pinout table in **[`HARDWARE_PINOUT.md`](HARDWARE_PINOUT.md#3-optional-dual-k-line-expansion-2x-ti-tlin1027drq1--obd-pin-7--saab-pin-8)**. Reference build photo placeholders live in [`docs/images/`](docs/images/.gitkeep) (`build_overview.jpg`, `build_internals.jpg`, `build_usb_cutout.jpg`).
-
----
-
-## 4. Software Compatibility Matrix (Nominative Fair Use)
-
-`GunkDong` auto-detects all 4 wire protocols on USB-C with zero jumpers or mode switches:
-
-| Host Application / Platform | Auto-Detected Protocol | Supported Buses & Capabilities | Recommended Host Profile / Notes |
-| :--- | :--- | :--- | :--- |
-| **`GunkDiag™` Handhelds** (`ES3C35P` / `Waveshare ESP32-P4-3.5`) | `COBS_NATIVE` (`0xA5 'G' 'D'` + `CRC-16/CCITT`) | Simultaneous `TWAI0` P-Bus + `TWAI1` I-Bus, `12 V` HVWU, on-dongle hardware-timed ISO-TP (`4,095 B`), Dual K-Line (`Pin 7` & `Pin 8`) | Native USB OTG plug-and-play |
-| **Sanderson Tech Windows J2534 `.dll`** | `COBS_NATIVE` | Hardware ISO 15765-2 (`STmin` floors `1.5 ms` P-Bus / `5.0 ms` I-Bus), `$3E` TesterPresent offload, SW-CAN + Dual K-Line | Native COBS bulk USB-CDC |
-| **`TrionicCANFlasher`** *(Trionic 8 & Trionic 7)* | `ELM327 / STN` (`STPX`, `STBR 2000000`, `ATCRA`) | `500 kbps` P-Bus (`TWAI0`) + `33.3k / 83.3k` I-Bus (`TWAI1`), burst `STPX` `$36` flash blocks | Select **`OBDLink SX`** adapter profile (`2,000,000` baud supported) |
-| **`T8Suite` / `T7Suite`** *(Live Tuning & Logging)* | `ELM327 / STN` or `SLCAN_ASCII` | `500 kbps` P-Bus (`S6` / `ATSP 6`) & `33.333 kbps` I-Bus (`S9`) | `OBDLink SX` or `Lawicel CANUSB` serial profile |
-| **`SavvyCAN`** | `GVRET_BINARY` (`0xE7, 0xE7`) | **Simultaneous Dual-Bus Capture & Injection:** `Bus 0` = `500 kbps` P-Bus, `Bus 1` = `33.333 kbps` SW-CAN I-Bus | Add **GVRET Serial** connection at any baud |
-| **`FORScan` / GMLAN STN Tools** | `ELM327 / STN` (`STP 61/63`, `STCSWM 0..3`) | HS-CAN (`TWAI0`) + electronic SW-CAN (`TWAI1`) mode & `12 V` HVWU control | Standard ELM327 / STN serial auto-detect |
-| **`Just4Trionic` / Lawicel SLCAN Tools** | `SLCAN_ASCII` | `S6` (`500k` `TWAI0`), `S9` (`33.333k` `TWAI1`), `S3` (`83.333k` `TWAI1`), `w` (`12 V` HVWU), `O`/`L`/`C`, `t`/`T`/`r`/`R` | Standard `SLCAN` / `CANUSB` ASCII COM port |
-| **Saab 9-5 / OG 9-3 / OBD-II K-Line Tools** *(with optional `2x TLIN1027DRQ1`)* | `ELM327 / STN` (`ATSP 3/4/5`, `ATKL 7/8/0`) or `COBS_NATIVE` | Electronic **OBD Pin 7** (`ATKL 7`) & **Saab Pin 8** (`ATKL 8`) switching, KWP2000 Fast Init & 5-Baud Slow Init | Send `ATKL 7` (engine/OBD) or `ATKL 8` (Saab body/MIU/ACC/TWICE/DICE) |
-
----
-
-## 5. Hardware Attestation, Licensing & Non-Commercial Notice
-
-- **DIY Build Freedom (100% Uncrippled):** `gunkdong_attest.h` checks `ESP32-C6` `EFUSE_BLK3` (`EFUSE_BLK_USER_DATA`) for a Sanderson Tech LLC factory HMAC-SHA256 token bound to `esp_efuse_mac_get_default()`. Unprovisioned personal DIY builds keep **100% of features active** while identifying in `STDI` / `HELLO_INFO` as `"GunkDong DIY PERSONAL BUILD - NOT FOR RESALE"`.
-- **Firmware, Source Code & Prebuilt Binaries:** Licensed under the **[`PolyForm Noncommercial License 1.0.0`](LICENSE.md)** (`SPDX: PolyForm-Noncommercial-1.0.0`) for personal, educational, and non-commercial DIY builds only.
-- **Pinouts, Wiring Schematics & Enclosure Docs:** Licensed under **[`CC BY-NC-SA 4.0`](LICENSE.md)**.
-- **Trademarks & Nominative Fair Use:** `GunkDong™`, `Gunk Dongle™`, `GunkDiag™`, `Gunk Diagnostics™`, and `ICM67™` are trademarks of **John Benjamin Sanderson / Sanderson Tech LLC**. Third-party vehicle and software names (`Saab`, `GM`, `GMLAN`, `Trionic`, `TrionicCANFlasher`, `T8Suite`, `T7Suite`, `SavvyCAN`, `FORScan`, `Just4Trionic`, `OBDLink`) belong to their respective owners and appear strictly under nominative fair use to document clean-room protocol compatibility.
+- **Non-Commercial Software & Firmware License:** All firmware, companion software, and prebuilt binaries in this repository are licensed under the **[`PolyForm Noncommercial License 1.0.0`](LICENSE.md)** (`SPDX: PolyForm-Noncommercial-1.0.0`) for personal, educational, and non-commercial DIY use only. Commercial manufacturing, resale, or commercial shop distribution requires written authorization from **Sanderson Tech LLC**.
+- **Hardware Pinouts & Schematics License:** Wiring diagrams and pinout documentation are licensed under **[`CC BY-NC-SA 4.0`](LICENSE.md)**. Unprovisioned personal DIY builds remain **100% functional and uncrippled** while identifying in `HELLO_INFO` / `STDI` as `"GunkDong DIY PERSONAL BUILD - NOT FOR RESALE"`.
+- **"AS IS" No-Warranty & Automotive Liability Disclaimer:** THIS FIRMWARE, HARDWARE DESIGN, AND SOFTWARE ARE PROVIDED **"AS IS"**, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. INTERFACING WITH VEHICLE CAN/OBD NETWORKS, AUTONOMOUS CONVENIENCE FUNCTIONS, OR ECU PROGRAMMING CARRIES INHERENT RISK. IN NO EVENT SHALL **JOHN BENJAMIN SANDERSON** OR **SANDERSON TECH LLC** BE LIABLE FOR ANY CLAIM, MODULE BRICKING, INTERRUPTED FLASH, ELECTRICAL DAMAGE, SAFETY INCIDENT, OR INCIDENTAL/CONSEQUENTIAL DAMAGES ARISING FROM THE USE OR MISUSE OF THIS HARDWARE OR SOFTWARE—INCLUDING ANY ATTEMPT TO FLASH MODULES OVER BLUETOOTH OR USE EXPERIMENTAL `[IN DEBUGGING]` FEATURES ON PUBLIC ROADS.
+- **Trademarks & Non-Affiliation:** `GunkDong™`, `Gunk Dongle™`, `Gunk Dongle Studio™`, `GunkDiag™`, and `Gunk Diagnostics™` are trademarks of **John Benjamin Sanderson / Sanderson Tech LLC**. This project is an independent clean-room engineering effort and is **not affiliated with, endorsed by, or sponsored by** Saab Automobile AB, Orio AB / Hedin Parts, General Motors (GM), Cadillac, Bosch, Drew Technologies, or the authors of `Tech2Win`, `GlobalTIS`, `TIS2000`, `TrionicCANFlasher`, `T8Suite`, `T7Suite`, `SavvyCAN`, `FORScan`, `Car Scanner`, `Torque`, `Just4Trionic`, or `OBDLink`. All third-party product and vehicle names belong to their respective owners and are referenced strictly under nominative fair use to describe protocol compatibility.

@@ -7,19 +7,24 @@
 #include "gunkdong_pins.h"
 #include "gunkdong_led.h"
 #include "esp_timer.h"
+#include "driver/gpio.h"
 #include <string.h>
 
 namespace {
 
 uint8_t  s_active_pin   = 0;        // 0 = Off/Sleep, 7 = Pin 7, 8 = Pin 8
 uint32_t s_baud         = 10400UL;
+uint16_t s_p1_max_ms    = 20U;      // Default 20 ms P1 inter-byte ECU RX max
+uint16_t s_p2_max_ms    = 50U;      // Default 50 ms P2 request -> response max
+uint16_t s_p3_min_ms    = 55U;      // Default 55 ms P3 response -> next request min
 uint16_t s_p4_us        = 5000U;    // Default 5.0 ms P4 inter-byte TX spacing
+uint32_t s_last_rx_end_ms = 0;
 bool     s_echo_strip   = true;
 bool     s_uart_open    = false;
 bool     s_session_open = false;
 
-bool     s_pop_pin7     = false;
-bool     s_pop_pin8     = false;
+bool     s_k1_present   = false;
+bool     s_k2_present   = false;
 
 int rx_gpio_for_pin(uint8_t obd_pin) {
   if (obd_pin == 7U) return PIN_KLINE7_RX;
@@ -96,37 +101,44 @@ uint8_t encode_7o1(uint8_t addr_7bit) {
 } // namespace
 
 void gunkdong_kline_boot_init() {
-  // 1. Hold BOTH TLIN1027DRQ1 EN pins LOW (<12 uA Sleep, high-Z LIN pin) FIRST
-  digitalWrite(PIN_KLINE7_EN, LOW);
   pinMode(PIN_KLINE7_EN, OUTPUT);
   digitalWrite(PIN_KLINE7_EN, LOW);
-
-  digitalWrite(PIN_KLINE8_EN, LOW);
   pinMode(PIN_KLINE8_EN, OUTPUT);
   digitalWrite(PIN_KLINE8_EN, LOW);
-
-  // 2. Pre-drive shared TXD HIGH (recessive, overriding TLIN1027 internal TXD pull-down)
   digitalWrite(PIN_KLINE_TX, HIGH);
   pinMode(PIN_KLINE_TX, OUTPUT);
   digitalWrite(PIN_KLINE_TX, HIGH);
 
-  // 3. Enable internal pull-ups on RXD inputs as backup to external 4.7k pull-ups
+  auto latch_pin = [](int rx_pin) -> bool {
+    if (rx_pin < 0) return false;
+    gpio_reset_pin((gpio_num_t)rx_pin);
+    pinMode(rx_pin, INPUT_PULLDOWN);
+    delayMicroseconds(5000);
+    uint8_t highs = 0;
+    for (uint8_t i = 0; i < 16U; ++i) {
+      if (digitalRead(rx_pin) == HIGH) highs++;
+      delayMicroseconds(100);
+    }
+    if (highs == 16U) {
+      pinMode(rx_pin, INPUT_PULLUP);
+      return true;
+    }
+    pinMode(rx_pin, INPUT_PULLDOWN);
+    return false;
+  };
+  s_k1_present = latch_pin(PIN_KLINE7_RX);
+  s_k2_present = latch_pin(PIN_KLINE8_RX);
+  // Hold both K-Line RX pins in INPUT_PULLUP while idle so unpowered VBAT=0V transceivers never float/chatter
   pinMode(PIN_KLINE7_RX, INPUT_PULLUP);
 #if !KLINE_SHARED_RX_PIN
   pinMode(PIN_KLINE8_RX, INPUT_PULLUP);
 #endif
-
   s_active_pin = 0;
-  s_uart_open = false;
   s_session_open = false;
-
-  // Non-intrusive 70 us boot presence check (if car +12V VSUP is already present)
-  s_pop_pin7 = gunkdong_kline_probe_pin(7U);
-  s_pop_pin8 = gunkdong_kline_probe_pin(8U);
 }
 
 bool gunkdong_kline_probe_pin(uint8_t obd_pin) {
-  if (obd_pin != 7U && obd_pin != 8U) {
+  if (!gunkdong_kline_is_populated(obd_pin, false)) {
     return false;
   }
   const uint8_t prev_pin = s_active_pin;
@@ -159,10 +171,8 @@ bool gunkdong_kline_probe_pin(uint8_t obd_pin) {
   const int rec_rx = digitalRead(rx_gpio);
 
   const bool detected = (idle_rx == HIGH) && (dom_rx == LOW) && (rec_rx == HIGH);
-  if (obd_pin == 7U) s_pop_pin7 = detected;
-  if (obd_pin == 8U) s_pop_pin8 = detected;
 
-  // Restore previous state cleanly
+  // Restore previous state cleanly (never overwrite boot-latched s_k1_present / s_k2_present)
   if (prev_pin == 7U || prev_pin == 8U) {
     digitalWrite(PIN_KLINE7_EN, (prev_pin == 7U) ? HIGH : LOW);
     digitalWrite(PIN_KLINE8_EN, (prev_pin == 8U) ? HIGH : LOW);
@@ -177,19 +187,10 @@ bool gunkdong_kline_probe_pin(uint8_t obd_pin) {
   return detected;
 }
 
-bool gunkdong_kline_is_populated(uint8_t obd_pin, bool reprobe_if_false) {
-  if (obd_pin == 7U) {
-    if (!s_pop_pin7 && reprobe_if_false && !s_session_open) {
-      gunkdong_kline_probe_pin(7U);
-    }
-    return s_pop_pin7;
-  }
-  if (obd_pin == 8U) {
-    if (!s_pop_pin8 && reprobe_if_false && !s_session_open) {
-      gunkdong_kline_probe_pin(8U);
-    }
-    return s_pop_pin8;
-  }
+bool gunkdong_kline_is_populated(uint8_t obd_pin, bool reprobe) {
+  (void)reprobe;
+  if (obd_pin == 7U) return s_k1_present;
+  if (obd_pin == 8U) return s_k2_present;
   return false;
 }
 
@@ -197,6 +198,10 @@ void gunkdong_kline_close() {
   detach_uart_hold_tx_high();
   digitalWrite(PIN_KLINE7_EN, LOW);
   digitalWrite(PIN_KLINE8_EN, LOW);
+  pinMode(PIN_KLINE7_RX, INPUT_PULLUP);
+#if !KLINE_SHARED_RX_PIN
+  pinMode(PIN_KLINE8_RX, INPUT_PULLUP);
+#endif
   s_active_pin = 0;
   s_session_open = false;
 }
@@ -252,6 +257,32 @@ bool gunkdong_kline_is_session_open() {
   return s_session_open;
 }
 
+void gunkdong_kline_set_timing(uint16_t p1_max_ms, uint16_t p2_max_ms,
+                               uint16_t p3_min_ms, uint16_t p4_min_us) {
+  if (p1_max_ms > 0) s_p1_max_ms = p1_max_ms;
+  if (p2_max_ms > 0) s_p2_max_ms = p2_max_ms;
+  s_p3_min_ms = p3_min_ms;
+  s_p4_us = p4_min_us;
+}
+
+void gunkdong_kline_get_timing(uint16_t &p1_max_ms, uint16_t &p2_max_ms,
+                               uint16_t &p3_min_ms, uint16_t &p4_min_us) {
+  p1_max_ms = s_p1_max_ms;
+  p2_max_ms = s_p2_max_ms;
+  p3_min_ms = s_p3_min_ms;
+  p4_min_us = s_p4_us;
+}
+
+uint8_t gunkdong_kline_calc_checksum(const uint8_t *data, size_t len) {
+  uint8_t sum = 0;
+  if (data != nullptr) {
+    for (size_t i = 0; i < len; ++i) {
+      sum = (uint8_t)(sum + data[i]);
+    }
+  }
+  return sum;
+}
+
 KlineInitResult gunkdong_kline_fast_init(uint8_t obd_pin,
                                          uint32_t baud,
                                          const uint8_t *start_req,
@@ -262,6 +293,10 @@ KlineInitResult gunkdong_kline_fast_init(uint8_t obd_pin,
 
   if (obd_pin != 7U && obd_pin != 8U) {
     res.status = KLINE_ERR_BAD_PIN;
+    return res;
+  }
+  if (!gunkdong_kline_is_populated(obd_pin, false)) {
+    res.status = KLINE_ERR_UNPOPULATED;
     return res;
   }
   if (baud == 0) baud = 10400UL;
@@ -291,19 +326,15 @@ KlineInitResult gunkdong_kline_fast_init(uint8_t obd_pin,
   digitalWrite(PIN_KLINE_TX, HIGH);
 
   if (dom_echo != LOW) {
-    // TLIN1027 is unpopulated or +12V VSUP is absent — shut down cleanly
+    // +12V VSUP is absent — shut down cleanly without mutating boot-latched hardware presence
     digitalWrite(PIN_KLINE7_EN, LOW);
     digitalWrite(PIN_KLINE8_EN, LOW);
     s_active_pin = 0;
     s_session_open = false;
-    if (obd_pin == 7U) s_pop_pin7 = false;
-    if (obd_pin == 8U) s_pop_pin8 = false;
     res.status = KLINE_ERR_UNPOPULATED;
     return res;
   }
 
-  if (obd_pin == 7U) s_pop_pin7 = true;
-  if (obd_pin == 8U) s_pop_pin8 = true;
   s_active_pin = obd_pin;
 
   // Open UART1 right before T_iniH finishes so TX/RX is ready at exact t = 25.0 ms
@@ -315,7 +346,7 @@ KlineInitResult gunkdong_kline_fast_init(uint8_t obd_pin,
     gunkdong_kline_tx_bytes(start_req, start_req_len);
     res.rx_len = (uint8_t)gunkdong_kline_rx_read(res.rx_buf, sizeof(res.rx_buf), 120U, 25U);
     if (res.rx_len == 0) {
-      s_session_open = false;
+      gunkdong_kline_close();
       res.status = KLINE_ERR_INIT_TIMEOUT;
       return res;
     }
@@ -345,6 +376,10 @@ KlineInitResult gunkdong_kline_slow_init_5baud(uint8_t obd_pin,
 
   if (obd_pin != 7U && obd_pin != 8U) {
     res.status = KLINE_ERR_BAD_PIN;
+    return res;
+  }
+  if (!gunkdong_kline_is_populated(obd_pin, false)) {
+    res.status = KLINE_ERR_UNPOPULATED;
     return res;
   }
   if (baud == 0) baud = 10400UL;
@@ -397,14 +432,14 @@ KlineInitResult gunkdong_kline_slow_init_5baud(uint8_t obd_pin,
   // Wait W1 (up to 500 ms) for sync byte 0x55
   uint8_t sync_b = 0;
   if (!wait_rx_byte(sync_b, 550U) || sync_b != 0x55U) {
-    s_session_open = false;
+    gunkdong_kline_close();
     res.status = KLINE_ERR_INIT_TIMEOUT;
     return res;
   }
 
   // Read KW1 and KW2 (W2, W3 <= 20 ms typical, 100 ms max tolerance)
   if (!wait_rx_byte(res.kw1, 100U) || !wait_rx_byte(res.kw2, 100U)) {
-    s_session_open = false;
+    gunkdong_kline_close();
     res.status = KLINE_ERR_HANDSHAKE;
     return res;
   }
@@ -439,6 +474,14 @@ KlineInitResult gunkdong_kline_slow_init_5baud(uint8_t obd_pin,
 size_t gunkdong_kline_tx_bytes(const uint8_t *data, size_t len) {
   if (data == nullptr || len == 0 || !s_uart_open || s_active_pin == 0) {
     return 0;
+  }
+
+  // Honor ISO 9141-2 / ISO 14230-2 P3_min delay after prior ECU response
+  if (s_last_rx_end_ms != 0 && s_p3_min_ms > 0) {
+    const uint32_t elapsed = (uint32_t)(millis() - s_last_rx_end_ms);
+    if (elapsed < s_p3_min_ms) {
+      precision_wait_us((uint32_t)(s_p3_min_ms - elapsed) * 1000UL);
+    }
   }
 
   gunkdong_led_pulse_kline();
@@ -486,11 +529,15 @@ size_t gunkdong_kline_rx_read(uint8_t *out_buf, size_t max_len,
     return count;
   }
 
+  const uint32_t p1_gap = (inter_byte_ms != 25U) ? inter_byte_ms : (uint32_t)s_p1_max_ms;
   while (count < max_len) {
-    if (!wait_rx_byte(b, inter_byte_ms)) {
+    if (!wait_rx_byte(b, p1_gap)) {
       break;
     }
     out_buf[count++] = b;
+  }
+  if (count > 0) {
+    s_last_rx_end_ms = millis();
   }
   return count;
 }

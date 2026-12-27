@@ -1,24 +1,56 @@
 /*
- * GunkDong(TM) v1.0 - Native COBS Binary Wire Protocol Specification
+ * GunkDong(TM) v2.0 - Native COBS & J2534 Binary Wire Protocol Specification
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  *
- * Shared C/C++ packed wire definitions for GunkDiag handhelds (ESP32-S3 /
- * Waveshare ESP32-P4 USB OTG Hosts) and the Windows J2534 pass-thru DLL.
+ * Shared C/C++ packed wire definitions for:
+ *   - GunkDong ESP32-C6 USB + BLE 5.0 + SAE J2534 Modem
+ *   - GunkDiag Waveshare ESP32-P4 Handheld (USB-C OTG + BLE Client)
+ *   - Windows 32-Bit SAE J2534-1/2 PassThru DLL (gunkdong_j2534_32.dll)
  *
- * Wire Framing:
+ * COBS Wire Framing:
  *   [COBS-encoded( GunkCobsHdr || Payload[payload_len] || uint16_t crc16_le )] + 0x00
+ * J2534 RPC Wire Framing:
+ *   [0xA5, 0x5A, op, seq, uint16_t payload_len_le, Payload[payload_len], uint16_t crc16_le]
  * CRC-16/CCITT-FALSE: poly = 0x1021, init = 0xFFFF, xorout = 0x0000.
  */
 #pragma once
 
 #include <stdint.h>
 
-static constexpr uint8_t  GD_COBS_MAGIC0  = 0xA5;
-static constexpr uint8_t  GD_COBS_MAGIC1  = 'G';
-static constexpr uint8_t  GD_COBS_MAGIC2  = 'D';
-static constexpr uint8_t  GD_COBS_VERSION = 0x01;
-static constexpr uint16_t GD_ISOTP_MAX_LEN = 4095;
+static constexpr uint8_t  GD_COBS_MAGIC0   = 0xA5;
+static constexpr uint8_t  GD_COBS_MAGIC1   = 'G';
+static constexpr uint8_t  GD_COBS_MAGIC2   = 'D';
+static constexpr uint8_t  GD_COBS_VERSION  = 0x01;
+static constexpr uint16_t GD_ISOTP_MAX_LEN = 4128;
+
+static constexpr uint8_t  GD_J2534_MAGIC0  = 0xA5;
+static constexpr uint8_t  GD_J2534_MAGIC1  = 0x5A;
+
+// BLE 5.0 GATT UUIDs (Nordic/GunkDiag COBS Service + Capabilities + Mobile ELM-BLE)
+#define GD_BLE_SVC_COBS_UUID       "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+#define GD_BLE_CHR_COBS_RX_UUID    "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
+#define GD_BLE_CHR_COBS_TX_UUID    "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
+#define GD_BLE_CHR_COBS_CAPS_UUID  "6E400004-B5A3-F393-E0A9-E50E24DCCA9E"
+
+#define GD_BLE_SVC_ELM_UUID        "0000FFF0-0000-1000-8000-00805F9B34FB"
+#define GD_BLE_CHR_ELM_NOTIFY_UUID "0000FFF1-0000-1000-8000-00805F9B34FB"
+#define GD_BLE_CHR_ELM_WRITE_UUID  "0000FFF2-0000-1000-8000-00805F9B34FB"
+
+// Primary 31-byte advertisement manufacturer tag: {'G','D', GD_BLE_MFG_TAG_VER, flags}
+//   flags bit0     = dongle is bound (1-to-1 lifetime pairing) to a GunkDiag handheld
+//   flags bits1..7 = 7-bit owner hint (gunkdong_bind_owner_hint7(bound_host_id)), never the id itself
+static constexpr uint8_t  GD_BLE_MFG_TAG0            = 'G';
+static constexpr uint8_t  GD_BLE_MFG_TAG1            = 'D';
+static constexpr uint8_t  GD_BLE_MFG_TAG_VER         = 0x22;
+static constexpr uint8_t  GD_BLE_MFG_FLG_BOUND       = 0x01;
+
+// GdBleConfig::require_bonding == GD_BLE_BIND_HOST_REQ -> bind / re-pair using passkey = bound_host_id
+static constexpr uint8_t  GD_BLE_BIND_HOST_REQ       = 2U;
+
+// GunkStatusRsp::detail codes for BLE-sink rejections (status = GD_STATUS_ERR_BUSY)
+static constexpr uint16_t GD_DETAIL_BIND_REQUIRED    = 0xB1D0;  // dongle bound to another handheld
+static constexpr uint16_t GD_DETAIL_ELM_PHONE_LOCK   = 0xE1A0;  // 0xFFF0 ELM327 phone owns the CAN routing
 
 // Capability Bitmask (GunkHelloInfoRsp::cap_flags)
 static constexpr uint32_t GD_CAP_TWAI0_PBUS   = (1UL << 0);
@@ -29,31 +61,110 @@ static constexpr uint32_t GD_CAP_KLINE7_POP   = (1UL << 4);
 static constexpr uint32_t GD_CAP_KLINE8_POP   = (1UL << 5);
 static constexpr uint32_t GD_CAP_VBAT_ADC_POP = (1UL << 6);
 static constexpr uint32_t GD_CAP_OFFICIAL_HW  = (1UL << 7);
+static constexpr uint32_t GD_CAP_BLE5_DUAL    = (1UL << 8);
+static constexpr uint32_t GD_CAP_J2534_RPC    = (1UL << 9);
+static constexpr uint32_t GD_CAP_POWERLOSS    = (1UL << 10);
+static constexpr uint32_t GD_CAP_AUTONOMOUS   = (1UL << 11);
+static constexpr uint32_t GD_CAP_TEMP_SENS    = (1UL << 12);
+
+// Heartbeat / Recovery Status Flags (GunkDongTelemetryRsp::hb_flags)
+static constexpr uint8_t GD_HB_FLG_RECOVERY_PENDING   = (1U << 0);
+static constexpr uint8_t GD_HB_FLG_SESSION_HELD_ALIVE = (1U << 1);
+static constexpr uint8_t GD_HB_FLG_DIAG_KILLSWITCH    = (1U << 2);
+static constexpr uint8_t GD_HB_FLG_BUS_AWAKE          = (1U << 3);
+static constexpr uint8_t GD_HB_FLG_BLE_CONNECTED      = (1U << 4);
+static constexpr uint8_t GD_HB_FLG_ELM_BLE_MODE       = (1U << 5);
+static constexpr uint8_t GD_HB_FLG_JOB_ARMED          = (1U << 6);
+static constexpr uint8_t GD_HB_FLG_SAAB_9440_VERIFIED = (1U << 7);
+
+// Active Multi-Protocol Modem Mode
+enum GdActiveMode : uint8_t {
+  GD_MODE_IDLE         = 0,
+  GD_PROTO_COBS_USB    = 1,
+  GD_PROTO_COBS_BLE    = 2,
+  GD_PROTO_J2534       = 3,
+  GD_PROTO_SLCAN       = 4,
+  GD_PROTO_ELM327      = 5,
+  GD_PROTO_GVRET       = 6,
+  GD_PROTO_KLINE       = 7,
+  GD_PROTO_PASSTHROUGH = 8,
+};
+
+// Universal Passive Vehicle Classification
+enum GdVehicleProfile : uint8_t {
+  VEH_DISCONNECTED         = 0,
+  VEH_SAAB_93_NG_03_06     = 1,
+  VEH_SAAB_93_NG_07_14     = 2,
+  VEH_SAAB_95_OG           = 3,
+  VEH_SAAB_93_OG_900       = 4,
+  VEH_SAAB_95_NG           = 5,
+  VEH_SAAB_9000            = 6,
+  VEH_SAAB_COUSIN          = 7,
+  VEH_NON_SAAB_UNSUPPORTED = 8,
+};
+
+// Black-Box Power-Loss Engine Job Types
+enum GdJobType : uint8_t {
+  JOB_NONE          = 0,
+  JOB_T8_BIN_FLASH  = 1,
+  JOB_T7_BIN_FLASH  = 2,
+  JOB_GBF_FLASH     = 3,
+  JOB_TCM_FLASH     = 4,
+  JOB_WIZARD_WRITE  = 5,
+  JOB_CIM_PATCH     = 6,
+  JOB_BENCH_93LC66  = 7,
+};
 
 enum GunkCobsCmd : uint8_t {
-  // Requests (Host -> GunkDong)
-  GD_CMD_PING         = 0x01,
-  GD_CMD_HELLO_INFO   = 0x02,
-  GD_CMD_BUS_CFG      = 0x03,
-  GD_CMD_SWCAN_MODE   = 0x04,
-  GD_CMD_RAW_CAN_TX   = 0x05,
-  GD_CMD_ISOTP_CFG    = 0x06,
-  GD_CMD_ISOTP_TX     = 0x07,
-  GD_CMD_KLINE_CFG    = 0x08,
-  GD_CMD_KLINE_INIT   = 0x09,
-  GD_CMD_KLINE_TX     = 0x0A,
+  // v1.0 Core Requests (Host -> GunkDong)
+  GD_CMD_PING               = 0x01,
+  GD_CMD_HELLO_INFO         = 0x02,
+  GD_CMD_BUS_CFG            = 0x03,
+  GD_CMD_SWCAN_MODE         = 0x04,
+  GD_CMD_RAW_CAN_TX         = 0x05,
+  GD_CMD_ISOTP_CFG          = 0x06,
+  GD_CMD_ISOTP_TX           = 0x07,
+  GD_CMD_KLINE_CFG          = 0x08,
+  GD_CMD_KLINE_INIT         = 0x09,
+  GD_CMD_KLINE_TX           = 0x0A,
+
+  // v2.0 Master Build Requests (Host -> GunkDong)
+  GD_CMD_HEARTBEAT_STATUS   = 0x0B,
+  GD_CMD_KLINE_TIMING       = 0x0C,
+  GD_CMD_JOB_ARM            = 0x10,
+  GD_CMD_JOB_PROGRESS       = 0x11,
+  GD_CMD_JOB_QUERY          = 0x12,
+  GD_CMD_JOB_RESUME         = 0x13,
+  GD_CMD_JOB_DISARM         = 0x14,
+  GD_CMD_SET_DIAG_LOCK      = 0x15,
+  GD_CMD_LED_GET_CFG        = 0x16,
+  GD_CMD_LED_SET_CFG        = 0x17,
+  GD_CMD_PREVIEW_LED_RGB    = 0x18,
+  GD_CMD_AUTO_GET_CFG       = 0x19,
+  GD_CMD_AUTO_SET_CFG       = 0x1A,
+  GD_CMD_BLE_GET_CFG        = 0x1B,
+  GD_CMD_BLE_SET_CFG        = 0x1C,
+  GD_CMD_CABLE_BENCH_PING   = 0x1D,
+  GD_CMD_CABLE_BENCH_STREAM = 0x1E,
 
   // Synchronous Responses (GunkDong -> Host)
-  GD_RSP_PONG         = 0x81,
-  GD_RSP_HELLO_INFO   = 0x82,
-  GD_RSP_STATUS       = 0x83,
-  GD_RSP_KLINE_INIT   = 0x89,
+  GD_RSP_PONG               = 0x81,
+  GD_RSP_HELLO_INFO         = 0x82,
+  GD_RSP_STATUS             = 0x83,
+  GD_RSP_KLINE_INIT         = 0x89,
+  GD_RSP_HEARTBEAT_STATUS   = 0x8B,
+  GD_RSP_JOB_STATE          = 0x92,
+  GD_RSP_LED_CFG            = 0x96,
+  GD_RSP_AUTO_CFG           = 0x99,
+  GD_RSP_BLE_CFG            = 0x9B,
+  GD_RSP_CABLE_BENCH_PING   = 0x9D,
+  GD_RSP_CABLE_BENCH_STREAM = 0x9E,
 
   // Asynchronous Bus Events (GunkDong -> Host)
-  GD_EVT_RAW_CAN_RX   = 0xE5,
-  GD_EVT_ISOTP_RX     = 0xE7,
-  GD_EVT_ISOTP_DONE   = 0xE8,
-  GD_EVT_KLINE_RX     = 0xEA,
+  GD_EVT_RAW_CAN_RX         = 0xE5,
+  GD_EVT_ISOTP_RX           = 0xE7,
+  GD_EVT_ISOTP_DONE         = 0xE8,
+  GD_EVT_KLINE_RX           = 0xEA,
 };
 
 enum GunkStatus : uint8_t {
@@ -66,13 +177,14 @@ enum GunkStatus : uint8_t {
   GD_STATUS_KLINE_UNPOPULATED = 0x06,
   GD_STATUS_KLINE_INIT_FAIL   = 0x07,
   GD_STATUS_ERR_CRC           = 0x08,
+  GD_STATUS_VEH_UNSUPPORTED   = 0x09,
 };
 
 enum GunkKlineInitMode : uint8_t {
-  GD_KLINE_INIT_RAW_UART      = 0x00, // Open UART1 directly without wake pattern
-  GD_KLINE_INIT_KWP_FAST      = 0x01, // >=300ms HIGH, 25.0ms LOW, 25.0ms HIGH, 10400 8N1
-  GD_KLINE_INIT_ISO9141_5BAUD = 0x02, // 5-baud 7O1 addr -> 0x55, KW1, KW2, ~KW2, ~addr
-  GD_KLINE_INIT_KWP_5BAUD     = 0x03, // 5-baud 7O1 addr -> 0x55, KW1, KW2, ~KW2, (~addr)
+  GD_KLINE_INIT_RAW_UART      = 0x00,
+  GD_KLINE_INIT_KWP_FAST      = 0x01,
+  GD_KLINE_INIT_ISO9141_5BAUD = 0x02,
+  GD_KLINE_INIT_KWP_5BAUD     = 0x03,
 };
 
 #pragma pack(push, 1)
@@ -153,14 +265,14 @@ struct GunkIsotpCfgReq {
   uint16_t stmin_floor_us;   // 0 = auto floor (1500us P-Bus, 5000us I-Bus)
   uint16_t tp_interval_ms;   // TesterPresent period (e.g. 2000 ms)
   uint8_t  tp_len;           // TesterPresent raw CAN frame length (1..8)
-  uint8_t  tp_data[8];       // e.g. {0x02, 0x3E, 0x80, 0,0,0,0,0} or {0x01, 0x3E, ...}
+  uint8_t  tp_data[8];       // e.g. {0x02, 0x3E, 0x80, 0,0,0,0,0}
 };
 
 struct GunkIsotpPduHdr {
   uint8_t  bus;              // 0 = TWAI0, 1 = TWAI1
   uint8_t  flags;            // bit0 = ext29
   uint32_t can_id;           // tx_id on TX, rx_id on RX
-  uint16_t pdu_len;          // 1..4095 bytes immediately following this header
+  uint16_t pdu_len;          // 1..4128 bytes immediately following this header
 };
 
 struct GunkKlineCfgReq {
@@ -168,6 +280,13 @@ struct GunkKlineCfgReq {
   uint8_t  echo_strip;       // 1 = strip single-wire local TX echo (default 1)
   uint16_t p4_us;            // Inter-byte TX spacing in microseconds (default 5000)
   uint32_t baud;             // Default 10400 (supports 9600 or custom)
+};
+
+struct GunkKlineTimingReq {
+  uint16_t p1_max_ms;        // Inter-byte ECU response max (default 20 ms)
+  uint16_t p2_max_ms;        // Request -> Response max (default 50 ms)
+  uint16_t p3_min_ms;        // Response -> Next Request min (default 55 ms)
+  uint16_t p4_min_us;        // Inter-byte Tester TX min (default 5000 us)
 };
 
 struct GunkKlineInitReq {
@@ -182,7 +301,7 @@ struct GunkKlineInitReq {
 struct GunkKlineInitRsp {
   uint8_t  status;           // GunkStatus
   uint8_t  obd_pin;          // 7 or 8
-  uint8_t  kw1;              // Keyword 1 (if 5-baud or KWP StartComm)
+  uint8_t  kw1;              // Keyword 1
   uint8_t  kw2;              // Keyword 2
   uint8_t  rx_len;           // Bytes captured into rx_data
   uint8_t  rx_data[32];      // ECU StartCommunication response (if any)
@@ -190,9 +309,257 @@ struct GunkKlineInitRsp {
 
 struct GunkKlineDataHdr {
   uint8_t  obd_pin;          // 7 or 8
-  uint8_t  flags;            // bit0 = wait_rx_window on TX
+  uint8_t  flags;            // bit0 = wait_rx_window on TX, bit1 = append_iso_checksum
   uint16_t timeout_ms;       // Optional RX collect window (0 = fire-and-stream async)
   uint16_t data_len;         // Payload bytes immediately following this header
+};
+
+// ---- v2.0 Heartbeat & Universal Passive Vehicle Telemetry --------------------
+struct GunkDongTelemetryRsp {
+  uint8_t  active_mode;          // GdActiveMode
+  uint8_t  hb_flags;             // GD_HB_FLG_*
+  uint8_t  veh_profile;          // GdVehicleProfile
+  char     detected_veh_label[24];
+  int16_t  mcu_temp_c10;         // C6 silicon temp in 0.1 C (e.g. 385 = 38.5 C)
+  uint16_t vbat_mv;              // Analog VBAT or passive CAN 0x060/PID42 mV
+  int8_t   ble_rssi;             // dBm when BLE client connected, else 0
+  uint8_t  k1_hw_present;        // 1 if Pin 7 TLIN1027 populated
+  uint8_t  k2_hw_present;        // 1 if Pin 8 TLIN1027 populated
+  uint8_t  pbus_active;          // 1 if recent TWAI0 frames seen
+  uint8_t  ibus_active;          // 1 if recent TWAI1 frames seen
+  uint8_t  pbus_err_flags;       // TWAI0 error/bus-off flags
+  uint8_t  ibus_err_flags;       // TWAI1 error/bus-off flags
+  uint8_t  auto_kill_layer;      // 0 = clear, 1..5 = active kill-switch layer
+  uint8_t  auto_cooldown_sec;    // Remaining post-diag cooldown seconds (0..30)
+  uint32_t active_led_rgb;       // Current 0xRRGGBB shown on dongle WS2812
+  uint16_t ign060_word;          // Passive 0x060 [d0<<8 | d1]
+  uint16_t rpm;                  // Passive engine RPM
+  uint16_t speed_kph10;          // Passive vehicle speed * 10 km/h
+  int16_t  coolant_c;            // Passive coolant C (-99 if unknown)
+  int16_t  ambient_c;            // Passive ambient C (-99 if unknown)
+  int8_t   fuel_pct;             // Passive fuel level % (-1 if unknown)
+  uint8_t  gear_prndm;           // Passive gear nibble
+  uint8_t  door_mask;            // Passive 0x320 door ajar/lock mask
+  uint8_t  bulb380[8];           // Passive 0x380 exterior bulb status bytes
+  char     snooped_vin[18];      // Passive VIN (NUL-terminated)
+};
+
+// ---- v2.0 Black-Box Power-Loss Engine Wire Structs ---------------------------
+struct GdJobCheckpoint {
+  uint8_t  job_type;             // GdJobType
+  uint8_t  bus;                  // 0 = P-Bus, 1 = I-Bus
+  uint16_t wizard_id;            // WizardRecipeId if wizard/patch
+  uint32_t tester_can_id;        // e.g. 0x7E0 / 0x245
+  uint32_t ecu_can_id;           // e.g. 0x7E8 / 0x645
+  uint32_t total_bytes;          // Total flash size
+  uint32_t image_crc32;          // IEEE CRC-32 of source file
+  uint32_t completed_seg_mask;   // Bitmask of completed flash partitions/sectors
+  uint8_t  step_idx;             // Current wizard/script step
+  uint8_t  total_steps;          // Total wizard/script steps
+  uint8_t  segment_idx;          // Active flash segment/partition index
+  uint8_t  full_clone_unlocked;  // 1 if boot/NVRAM clone explicitly unlocked
+  char     file_path[64];        // Source .bin / .gbf path
+  char     backup_path[64];      // Pre-write rollback backup path
+};
+
+struct GdJobProgressTag {
+  uint16_t block_seq16;          // Pending block sequence # (1..N)
+  uint32_t byte_offset;          // Byte offset once ECU ACKs this block
+  uint32_t completed_seg_mask;   // Completed partition/sector bitmask
+  uint8_t  step_idx;             // Current step index
+  uint8_t  segment_idx;          // Current segment index
+  uint8_t  expect_pos_sid;       // Expected positive response SID (0x76, 0x74, 0x7B, 0x71; 0=commit immediately)
+  uint8_t  commit_nvs_now;       // 1 = segment/step boundary -> persist to C6 NVS
+};
+
+struct GdJobRecoveryState {
+  uint8_t         recovery_pending;       // 1 if sudden power loss / disconnect caught while armed
+  uint8_t         job_armed;              // 1 if currently armed
+  uint8_t         ecu_session_held_alive; // 1 if autonomous $3E 00 received 0x7E keepalive replies
+  uint8_t         current_step_idx;
+  uint8_t         current_segment_idx;
+  uint16_t        last_acked_block_seq16;
+  uint32_t        last_ecu_acked_offset;
+  uint32_t        completed_seg_mask;
+  uint32_t        tp_keepalive_sent;
+  uint32_t        tp_keepalive_acked;
+  GdJobCheckpoint checkpoint;
+};
+
+struct GdDiagLockReq {
+  uint8_t diag_lock;             // 1 = handheld diagnostic/wizard/flasher active
+  uint8_t flash_safe;            // 1 = flash-safe bus silence asserted
+};
+
+// ---- v2.0 Custom Idle & Per-Protocol RGB LED Config --------------------------
+// proto_rgb[8] slot indices:
+//   0 = COBS_USB, 1 = COBS_BLE, 2 = J2534, 3 = SLCAN,
+//   4 = ELM327,   5 = GVRET,    6 = KLINE, 7 = PASSTHROUGH
+// GdLedConfig::idle_style bit field (sizeof(GdLedConfig) unchanged)
+static constexpr uint8_t GD_LED_STYLE_STATIC_BIT    = 0x01U;  // 0 = PULSING, 1 = STATIC idle
+static constexpr uint8_t GD_LED_BLE_ALWAYS_BLUE_BIT = 0x02U;  // 0 = FLASH ON TX/RX, 1 = ALWAYS BLUE
+#define GD_LED_BLE_PIN15_OFF_BIT 0x04U
+#define GD_LED_MAIN_BLE_OFF_BIT  0x08U
+
+struct GdLedConfig {
+  uint8_t  led_enabled;          // 1 = ON (default), 0 = OFF (0x000000)
+  uint8_t  brightness_pct;       // 5..100% (100% default)
+  uint8_t  idle_style;           // bit0 GD_LED_STYLE_STATIC_BIT, bit1 GD_LED_BLE_ALWAYS_BLUE_BIT
+  uint8_t  blink_with_comfort;   // 1 = 1:1 Amber 0xFF9600 sync with comfort blinkers
+  uint32_t idle_rgb;             // Default 0x0E7A3A
+  uint32_t proto_rgb[8];         // Per-protocol 0x00RRGGBB colors
+};
+
+struct GdLedPreviewReq {
+  uint32_t rgb24;                // Live H/S/V slider preview color
+  uint16_t hold_ms;              // Preview duration (e.g. 1500 ms; 0 = cancel preview)
+};
+
+// ---- v2.0 Autonomous ACC Start & Comfort Blinkers C6 Config ------------------
+struct GdAutonomousConfig {
+  // openACC (12758248CA) normal-mode 0x310 engine
+  uint8_t acc_master_enable;     // 0 = OFF, 1 = ON
+  uint8_t acc_zone_sync;         // 1 = SYNC BOTH
+  uint8_t acc_driver_temp;       // 0=KEEP, 1=LO, 30..54=15.0..27.0C, 55=HI
+  uint8_t acc_passenger_temp;
+  uint8_t acc_start_fan;         // 0=KEEP, 1=AUTO, 2..11=10..100%
+  uint8_t acc_start_airflow;     // 0..6
+  uint8_t acc_ac_mode;           // 0..2
+  uint8_t acc_recirc_mode;       // 0..3
+  uint8_t acc_warmup_enable;     // 0..1
+  uint8_t acc_warmup_half_c;     // 98..176 (49..88 C)
+  uint8_t acc_warmup_fan;
+  uint8_t acc_warmup_airflow;
+  uint8_t acc_cold_defrost;      // <= 3C / 38F defrost assist
+  uint8_t acc_seat_heat;         // 0=KEEP, 1=OFF, 2=OEM AUTO, 3=<=3C AUTO
+  uint8_t temp_unit_f;           // 1 = Fahrenheit, 0 = Celsius
+
+  // Comfort & Extra Blinkers + 3rd Brake CHMSL 3-Pulse
+  uint8_t comfort_enable;        // 0 = OFF, 1 = ON
+  uint8_t comfort_flashes;       // 3, 4, or 5
+  uint8_t tap_window_mode;       // 0=350ms, 1=250ms, 2=450ms
+  uint8_t opp_tap_cancel;        // 1 = opposite stalk tap cancels
+  uint8_t highway_plus2;         // 1 = +2 flashes > 55 mph (88.5 km/h)
+  uint8_t hazard_abort;          // 1 = hazard / full latch aborts
+  uint8_t extra_flags;           // bit0=FrontFog, bit1=RearFog, bit2=RearBrake, bit3=Reverse, bit4=CHMSL_3Blink, bit5=FogLowSpdOnly
+  uint8_t trigger_test_acc;      // 1 = one-shot test apply ACC now (not persisted)
+};
+
+// ---- v2.0 BLE 5.0 Configuration ----------------------------------------------
+struct GdBleConfig {
+  uint8_t  ble_enabled;          // 1 = BLE 5.0 enabled (default 1)
+  uint8_t  elm_ble_mode;         // 1 = Expose 0xFFF0 Mobile ELM-BLE when USB-C idle (default 1)
+  uint8_t  require_bonding;      // 0 = open (default), 1 = passkey bonding, 2 = GD_BLE_BIND_HOST_REQ
+  uint8_t  clear_bonds;          // 1 = Wipe bonded peers + bound_host_id (unbind) on apply
+  uint32_t passkey;              // bound_host_id (CRC32 of handheld eFuse MAC), 0 = unbound
+  uint8_t  ble_connected;        // Read-only status
+  int8_t   ble_rssi;             // Read-only RSSI
+  char     ble_name[24];         // Read-only advertised name
+};
+
+// ---- v2.0 Embedded 3-Second USB Cable Analyzer -------------------------------
+// Optional GD_CMD_HELLO_INFO request payload: authenticates a BLE host against bound_host_id
+struct GdHelloAuthReq {
+  uint32_t host_bind_id;
+};
+
+struct GdCablePingPayload {
+  uint32_t seq32;
+  uint32_t host_tx_us;
+  uint32_t dongle_rx_us;
+  uint8_t  pad[20];              // Exact 32-byte payload
+};
+
+struct GdCableStreamReq {
+  uint16_t seq16;                // 0 = reset counters, 1..N = stream block
+  uint16_t chunk_len;            // Bytes following header (e.g. 512 or 1024)
+  uint32_t prng_seed;            // xorshift32 seed for this block
+  uint32_t expected_crc32;       // IEEE CRC-32 of Host->Dongle PRNG bytes
+  uint8_t  echo_back;            // 1 = send matching PRNG chunk back to host
+};
+
+struct GdCableStreamRsp {
+  uint16_t seq16;
+  uint16_t echo_len;
+  uint32_t rx_crc_errors;
+  uint32_t seq_drops;
+  uint32_t total_rx_bytes;
+  uint32_t echo_crc32;
+  // Followed by echo_len PRNG bytes when echo_back != 0
+};
+
+// ---- SAE J2534-1 (04.04) + GM J2534-2 Binary RPC Wire Definitions ------------
+enum GdJ2534RpcOp : uint8_t {
+  J2534_OP_OPEN               = 0x01,
+  J2534_OP_CLOSE              = 0x02,
+  J2534_OP_CONNECT            = 0x03,
+  J2534_OP_DISCONNECT         = 0x04,
+  J2534_OP_READ_MSGS          = 0x05,
+  J2534_OP_WRITE_MSGS         = 0x06,
+  J2534_OP_START_PERIODIC     = 0x07,
+  J2534_OP_STOP_PERIODIC      = 0x08,
+  J2534_OP_START_FILTER       = 0x09,
+  J2534_OP_STOP_FILTER        = 0x0A,
+  J2534_OP_SET_PROG_VOLTAGE   = 0x0B,
+  J2534_OP_READ_VERSION       = 0x0C,
+  J2534_OP_IOCTL              = 0x0D,
+};
+
+struct GdJ2534Hdr {
+  uint8_t  magic0;               // 0xA5
+  uint8_t  magic1;               // 0x5A
+  uint8_t  op;                   // GdJ2534RpcOp (response sets bit 7: op | 0x80)
+  uint8_t  seq;
+  uint16_t payload_len;
+};
+
+struct GdJ2534RspHdr {
+  int32_t  j2534_err;            // 0 = STATUS_NOERROR, else J2534 ERR_*
+  uint32_t detail;
+};
+
+struct GdJ2534ConnectReq {
+  uint32_t protocol_id;          // 3=ISO9141, 4=ISO14230, 5=CAN, 6=ISO15765, 0x8004=SW_CAN_PS, 0x8005=SW_ISO15765_PS
+  uint32_t flags;                // CAN_29BIT_ID, ISO9141_NO_CHECKSUM, CAN_ID_BOTH, etc.
+  uint32_t baudrate;
+};
+
+struct GdJ2534WireMsg {
+  uint32_t protocol_id;
+  uint32_t rx_status;
+  uint32_t tx_flags;
+  uint32_t timestamp_us;
+  uint32_t extra_data_index;
+  uint16_t data_size;            // Up to 4128 bytes (4B CAN ID + up to 4124B payload)
+  // Followed immediately by data[data_size]
+};
+
+struct GdJ2534FilterReq {
+  uint32_t channel_id;
+  uint32_t filter_type;          // 1=PASS_FILTER, 2=BLOCK_FILTER, 3=FLOW_CONTROL_FILTER
+  uint16_t mask_len;
+  uint16_t pattern_len;
+  uint16_t fc_len;
+  uint8_t  mask[12];
+  uint8_t  pattern[12];
+  uint8_t  flow_control[12];
+};
+
+struct GdJ2534PeriodicReq {
+  uint32_t channel_id;
+  uint32_t interval_ms;
+  uint32_t tx_flags;
+  uint16_t data_size;            // 4B CAN ID + up to 8B data (<= 12)
+  uint8_t  data[16];
+};
+
+struct GdJ2534IoctlReq {
+  uint32_t channel_id;
+  uint32_t ioctl_id;
+  uint32_t param_id;             // Used by GET_CONFIG / SET_CONFIG / J1962_PINS / SW_CAN_*
+  uint32_t param_val;
+  uint8_t  extra[32];            // Used by FIVE_BAUD_INIT / FAST_INIT
+  uint16_t extra_len;
 };
 
 #pragma pack(pop)
@@ -211,4 +578,30 @@ inline uint16_t gunkdong_crc16_ccitt(const uint8_t *data, uint32_t len) {
     }
   }
   return crc;
+}
+
+// Clean-room IEEE 802.3 CRC-32 (poly 0xEDB88320)
+inline uint32_t gunkdong_crc32_ieee(const uint8_t *data, uint32_t len, uint32_t seed = 0U) {
+  uint32_t crc = ~seed;
+  for (uint32_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (uint8_t b = 0; b < 8; ++b) {
+      crc = (crc >> 1) ^ (0xEDB88320UL & (-(int32_t)(crc & 1U)));
+    }
+  }
+  return ~crc;
+}
+
+// 7-bit advertised owner hint for a bound_host_id (lets the picker show RE-PAIR vs IN USE
+// without ever broadcasting the id). 0 is reserved for "unbound".
+inline uint8_t gunkdong_bind_owner_hint7(uint32_t host_bind_id) {
+  if (host_bind_id == 0U) return 0U;
+  uint32_t h = host_bind_id ^ 0x5A17C0DEUL;
+  h ^= h >> 16;
+  h *= 0x7FEB352DUL;
+  h ^= h >> 15;
+  h *= 0x846CA68BUL;
+  h ^= h >> 16;
+  const uint8_t v = (uint8_t)(h & 0x7FU);
+  return (v == 0U) ? 1U : v;
 }

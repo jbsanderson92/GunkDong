@@ -14,7 +14,7 @@
 #include <stdint.h>
 #include "gunkdong_twai.h"
 
-static constexpr uint16_t ISOTP_MAX_PDU_SIZE = 4095;
+static constexpr uint16_t ISOTP_MAX_PDU_SIZE = 4128;
 static constexpr uint16_t ISOTP_PBUS_DEFAULT_FLOOR_US = 1500; // 1.5 ms P-Bus floor
 static constexpr uint16_t ISOTP_IBUS_DEFAULT_FLOOR_US = 5000; // 5.0 ms I-Bus SW-CAN floor
 
@@ -54,6 +54,7 @@ const IsotpConfig &gunkdong_isotp_get_config();
 
 bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len);
 bool gunkdong_isotp_tx_busy();
+void gunkdong_isotp_abort_tx_clean();
 bool gunkdong_isotp_tx_succeeded(bool *out_done_event = nullptr);
 
 // Inspects an incoming CAN frame. Returns true if consumed by ISO-TP state machine.

@@ -214,6 +214,16 @@ bool gunkdong_isotp_tx_busy() {
   return (s_tx_state != TX_IDLE);
 }
 
+void gunkdong_isotp_abort_tx_clean() {
+  // Let any single CAN frame already in TWAI TX FIFO finish on-wire,
+  // while immediately halting remaining multi-frame Consecutive Frames.
+  s_tx_state = TX_IDLE;
+  s_tx_total_len = 0;
+  s_tx_offset = 0;
+  s_tx_done_latched = false;
+  s_tx_last_ok = false;
+}
+
 bool gunkdong_isotp_tx_succeeded(bool *out_done_event) {
   if (out_done_event != nullptr) {
     *out_done_event = s_tx_done_latched;

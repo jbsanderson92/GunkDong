@@ -58,6 +58,12 @@ uint8_t     gunkdong_kline_get_active_pin();
 uint32_t    gunkdong_kline_get_baud();
 bool        gunkdong_kline_is_session_open();
 
+void        gunkdong_kline_set_timing(uint16_t p1_max_ms, uint16_t p2_max_ms,
+                                      uint16_t p3_min_ms, uint16_t p4_min_us);
+void        gunkdong_kline_get_timing(uint16_t &p1_max_ms, uint16_t &p2_max_ms,
+                                      uint16_t &p3_min_ms, uint16_t &p4_min_us);
+uint8_t     gunkdong_kline_calc_checksum(const uint8_t *data, size_t len);
+
 KlineInitResult gunkdong_kline_fast_init(uint8_t obd_pin,
                                          uint32_t baud,
                                          const uint8_t *start_req,
