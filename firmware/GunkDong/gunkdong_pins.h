@@ -12,8 +12,8 @@
 
 #define GUNKDONG_FW_MAJOR        2
 #define GUNKDONG_FW_MINOR        0
-#define GUNKDONG_FW_PATCH        0
-#define GUNKDONG_FW_VERSION_STR  "2.0.0"
+#define GUNKDONG_FW_PATCH        1
+#define GUNKDONG_FW_VERSION_STR  "2.0.1"
 #define GUNKDONG_HW_REV          0x20
 
 // ============================================================================

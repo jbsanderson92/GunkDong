@@ -1,13 +1,18 @@
-# GunkDong™ (`Gunk Dongle™`) v2.0
+# GunkDong™ (`Gunk Dongle™`) v2.0.1
 
-[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-14B866?style=for-the-badge)](https://github.com/jbsanderson92/GunkDong/releases/tag/v2.0.0)
-[![Companion App: GunkDongleStudio v2.0.0](https://img.shields.io/badge/Windows%20Studio%20%2B%20J2534-GunkDongleStudio%20v2.0-0EA5A0?style=for-the-badge)](https://github.com/jbsanderson92/GunkDongleStudio)
+[![Release: v2.0.1](https://img.shields.io/badge/Release-v2.0.1-14B866?style=for-the-badge)](https://github.com/jbsanderson92/GunkDong/releases/tag/v2.0.1)
+[![Companion App: GunkDongleStudio v2.0.1](https://img.shields.io/badge/Windows%20Studio%20%2B%20J2534-GunkDongleStudio%20v2.0.1-0EA5A0?style=for-the-badge)](https://github.com/jbsanderson92/GunkDongleStudio)
 [![Firmware License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/Firmware-PolyForm%20Noncommercial%201.0.0-8B0000?style=for-the-badge)](LICENSE.md)
 [![Hardware License: CC BY-NC-SA 4.0](https://img.shields.io/badge/Hardware-CC%20BY--NC--SA%204.0-2E5A88?style=for-the-badge)](LICENSE.md)
 [![Donate via PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/donate/?business=KK8LANY5RT7ZC&no_recurring=0&item_name=to+support+more+3AM+projects&currency_code=USD)
 
 **Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC. All Commercial Rights Reserved.**  
-**Status:** *Milestone v2.0 Public DIY ESP32-C6 Firmware, Hardware Pinout & Prebuilt Release Bundle — Official Pre-Assembled Hardware Exclusively by Sanderson Tech LLC.*
+**Status:** *v2.0.1 ("Roffe Bandaid") Diagnostics / Bench Safety & BLE Security Patch — Official Pre-Assembled Hardware Exclusively by Sanderson Tech LLC.*
+
+> [!CAUTION]
+> **Do Not Flash ECUs Yet — Diagnostics / Bench Release (`v2.0.1 SAFETY NOTE`)**
+> **`v2.0.1 SAFETY NOTE: Do NOT use for ECU flashing until live in-car J2534 stress testing is completed.`**  
+> `v2.0.1` fixes raw CAN / ISO-TP TX ACK verification, removes the `12.6 V` desk `READ_VBATT` fallback, locks down BLE COBS & BLE ELM327 security, and eliminates `COM1..COM64` blind probing. Use strictly for **diagnostics, logging, and bench/in-car testing** while J2534 error-path validation is being road-tested. See [`RELEASE_NOTES_v2.0.1.md`](RELEASE_NOTES_v2.0.1.md).
 
 > [!IMPORTANT]
 > **Repository Ecosystem & Unreleased Handheld Notice**
@@ -17,8 +22,8 @@
 
 > [!TIP]
 > **1-Click Firmware Update (`.bin` + `GunkDongleStudio.exe`)**
-> - **[`firmware/bin/GunkDongle_v2.0.0_Update.bin`](firmware/bin/GunkDongle_v2.0.0_Update.bin)** — *Standard `0x10000` firmware update via `GunkDongleStudio.exe` (preserves your saved LED & vehicle settings)*
-> - **[`firmware/bin/GunkDongle_v2.0.0_FullFlash_0x0.bin`](firmware/bin/GunkDongle_v2.0.0_FullFlash_0x0.bin)** — *Full `0x00000` 4 MB factory flash image for brand-new blank ESP32-C6 SuperMini boards*  
+> - **[`firmware/bin/GunkDongle_v2.0.1_Update.bin`](firmware/bin/GunkDongle_v2.0.1_Update.bin)** — *Standard `0x10000` firmware update via `GunkDongleStudio.exe` (preserves your saved LED & vehicle settings)*
+> - **[`firmware/bin/GunkDongle_v2.0.1_FullFlash_0x0.bin`](firmware/bin/GunkDongle_v2.0.1_FullFlash_0x0.bin)** — *Full `0x00000` 4 MB factory flash image for brand-new blank ESP32-C6 SuperMini boards*  
 >   *(Checksums: [`firmware/bin/SHA256SUMS.txt`](firmware/bin/SHA256SUMS.txt))*
 > - **Windows Updater App:** Download **[`GunkDongleStudio.exe`](https://github.com/jbsanderson92/GunkDongleStudio/releases/latest)** from **[`jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)**
 >   1. Plug `Gunk Dongle` into your Windows 10/11 PC over USB-C *(unplugged from car 12 V)* and open **`GunkDongleStudio.exe`**.
@@ -91,10 +96,10 @@ You can build **GunkDong** yourself for free using the open pinout and firmware 
 
 **Gunk Dongle™ (`GunkDong™`) v2.0** upgrades the ESP32-C6 dual-CAN OBD-II hardware interface into a **USB-First + Open Single-Client BLE 4.0+/5.0 multi-protocol automotive adapter**, paired with the standalone 3-page Windows companion app (**[`GunkDongleStudio.exe`](https://github.com/jbsanderson92/GunkDongleStudio)**) and a 32-bit **`GunkDongleJ2534.dll`** Pass-Thru driver:
 
-- **Prebuilt All-in-One v2.0.0 Bundle:** [`dist/GunkDongle_v2.0.0_Release.zip`](dist/GunkDongle_v2.0.0_Release.zip)
+- **Prebuilt All-in-One v2.0.1 Bundle:** [`dist/GunkDongle_v2.0.1_Release.zip`](dist/GunkDongle_v2.0.1_Release.zip)
   - `GunkDongleStudio.exe` — Standalone x64 Win32 C++17 3-page companion utility (preinstalled Windows `Bahnschrift` ICM2 dark UI, embedded 32-bit J2534 DLL + 32-bit WOW64 live self-test probe; zero Python, .NET, or external runtime DLLs required).
-  - `GunkDongleJ2534.dll` — 32-bit `__stdcall` SAE J2534-1 / GM J2534-2 (`04.04`) Pass-Thru driver for `Tech2Win`, `GlobalTIS` / `TIS2000` SPS, `TrionicCANFlasher`, and `T8Suite`.
-  - `firmware/GunkDongle_v2.0.0.merged.bin` (`0x0` full 4 MB flash image) & `firmware/GunkDongle_v2.0.0.app.bin` (`0x10000` app update image).
+  - `GunkDongleJ2534.dll` — 32-bit `__stdcall` SAE J2534-1 / GM J2534-2 (`04.04`) Pass-Thru driver (`VID_303A`-only enumeration, strict RPC `seq` checking, truthful CAN/ISO-TP ACK & `READ_VBATT` error reporting).
+  - `firmware/GunkDongle_v2.0.1.merged.bin` (`0x0` full 4 MB flash image) & `firmware/GunkDongle_v2.0.1.app.bin` (`0x10000` app update image).
 - **Strict USB-First Priority + Automatic Open BLE 4.0+/5.0 Switching:** Wired USB-C immediately preempts Bluetooth with zero wireless contention, then automatically re-arms open **`Gunk Dongle-##`** BLE advertising `150 ms` after USB-C is closed or unplugged.
 - **Instant Zero-Reset COM Port Auto-Yield & Protocol Handoff:** When `GunkDongleStudio.exe` yields or closes the COM port (automatically on J2534 `PassThruOpen()` or window unfocus), the ESP32-C6 returns to `PROTO_IDLE_DETECT` in `< 1 ms` without pressing `RST` or unplugging USB-C—allowing immediate handoff to `TrionicCANFlasher`, `Tech2Win`, `SavvyCAN`, `FORScan`, or terminal tools.
 - **Custom Idle & Per-Protocol RGB LED Engine + Shared PWM Brightness:** Independent `Main LED` (`GPIO8` WS2812) and `BT Status LED` (`GPIO15`), shared `10%–100%` gamma/quadratic dimming, 3-state BLE LED behavior (`FLASH ON TX/RX`, `ALWAYS BLUE`, or stealth `OFF`), and 90-second `0 mA` parked-car deep LED blanking.
@@ -136,7 +141,7 @@ You can build **GunkDong** yourself for free using the open pinout and firmware 
 
 ## 4. `GunkDongleStudio.exe` v2.0 (3-Page Windows Companion & Smart COM Auto-Yield)
 
-Full Windows C++17 source code and standalone releases live in **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)** (and are bundled ready-to-run inside [`dist/GunkDongle_v2.0.0_Release.zip`](dist/GunkDongle_v2.0.0_Release.zip)).
+Full Windows C++17 source code and standalone releases live in **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)** (and are bundled ready-to-run inside [`dist/GunkDongle_v2.0.1_Release.zip`](dist/GunkDongle_v2.0.1_Release.zip)).
 
 ### Smart Dual COM Port Auto-Yield (Zero Cable Unplugging Between Apps)
 Windows allows only one program at a time to hold a `COMxx` handle. `GunkDongleStudio.exe` and `GunkDongleJ2534.dll` cooperate automatically so you never have to close Studio or unplug USB-C before launching another diagnostic tool:
@@ -235,8 +240,11 @@ One universal `GunkDong v2.0.0` firmware binary runs on **Dual-CAN (`P-Bus` + `I
 | **`GND`** (Right) | Common Ground | Star ground reference | OBD Pins 4 & 5, transceiver `GND`s, buck `GND`, `22 kΩ` divider leg | **Required** |
 | **`GPIO16, 17, 1, 7, 6`** | `PIN_KLINE_*` | Dual K-Line (`OBD Pins 7 & 8`) | Optional `2x TLIN1027DRQ1` *(leave `NC` for CAN-only; **in development / not yet functional**)* | In Development |
 
-> [!CAUTION]
-> **DIY `5 V` Buck Backfeed Warning:** On an off-the-shelf ESP32-C6 SuperMini with a `12V-to-5V` buck converter wired directly to the `5V` pin, **always unplug `GunkDong` from vehicle `12 V` / OBD-II before plugging USB-C into a PC or laptop** so the buck converter and PC USB host never fight over `5V VBUS`.
+> [!IMPORTANT]
+> **Mandatory Hardware Build Rules (Read Before Powering On!)**
+> 1. **Mandatory Schottky Diode OR-ing (`1N5819` / `SS14`) on `5V` Buck Output:** Place a `1N5819` or `SS14` Schottky diode in series on the `5V` buck converter output (**cathode toward the ESP32-C6 SuperMini `5V` pad**, in addition to or replacing the top-right buck cutoff switch) so simultaneous Car `+12 V` + Laptop USB-C (`Tech2Win` / `J2534`) **cannot backfeed either way** even if a switch isn't flipped.
+> 2. **Mandatory Removal of `R2` (`120 Ω` SMD Resistor Labeled `121`) on `SN65HVD230` (`VP230`) Breakouts:** Desolder `R2` (`121` = `120 Ω` bus terminator across `CANH`/`CANL`) at the bottom of blue `SN65HVD230` (`VP230`) breakout boards—the car's P-Bus already has two `120 Ω` terminators (`60 Ω` nominal). *(Note: the early prototype open-case photo above showed `R2` prior to removal, while `R1` labeled `103` (`10 kΩ` slope-control resistor) stays populated.)*
+> 3. **Populate the `100 kΩ / 22 kΩ` `VBAT` Divider (`OBD Pin 16 -> GPIO0`):** Populate the `100 kΩ` (top, from protected OBD `Pin 16` `+12 V`) / `22 kΩ` (bottom, to `GND`) divider feeding `GPIO0` if using J2534 tools that enforce `READ_VBATT` voltage interlocks (`0.00 V` is reported honestly in `v2.0.1` when unpopulated or on USB desk power).
 
 ### B. 2.4 GHz BLE RF & SuperMini Mechanical Assembly Guidelines
 1. **`6–10 mm` Ceramic Chip Antenna Keep-Out Zone:** Keep ground pours, `12V-to-5V` buck inductors, and OBD wires at least `6–10 mm` clear of the SuperMini's onboard `C3` 2.4 GHz ceramic chip antenna.

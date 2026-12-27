@@ -303,6 +303,69 @@ bool is_kline_protocol(ElmProto p) {
   return (p == EP_ISO9141_5B || p == EP_KWP_5B || p == EP_KWP_FAST);
 }
 
+bool is_ble_elm_session() {
+  return s_tx_sink != nullptr;
+}
+
+bool is_ble_elm_allowed_can_id(uint32_t id, bool is_ext, bool is_fc_id = false) {
+  if (!is_ext) {
+    if (is_fc_id) {
+      return (id >= 0x7E0U && id <= 0x7E7U);
+    }
+    return (id == 0x7DFU) || (id >= 0x7E0U && id <= 0x7E7U);
+  }
+  if (is_fc_id) {
+    return ((id & 0xFFFF00FFUL) == 0x18DA00F1UL);
+  }
+  return (id == 0x18DB33F1UL) || ((id & 0xFFFF00FFUL) == 0x18DA00F1UL);
+}
+
+bool is_ble_elm_blocked_uds_sid(uint8_t sid, bool has_sub, uint8_t sub) {
+  switch (sid) {
+    case 0x27U: // SecurityAccess
+    case 0x2EU: // WriteDataByIdentifier
+    case 0x31U: // RoutineControl
+    case 0x34U: // RequestDownload
+    case 0x35U: // RequestUpload
+    case 0x36U: // TransferData
+    case 0x37U: // RequestTransferExit
+    case 0x3DU: // WriteMemoryByAddress
+      return true;
+    case 0x3EU: // TesterPresent 0x3E 0x80 tester-lock
+      return has_sub && (sub == 0x80U);
+    default:
+      return false;
+  }
+}
+
+bool is_ble_elm_blocked_payload(const uint8_t *buf, size_t len, bool caf_enabled) {
+  if (buf == nullptr || len == 0U) return true;
+  if (caf_enabled) {
+    const uint8_t sid = buf[0];
+    const bool has_sub = (len >= 2U);
+    const uint8_t sub = has_sub ? buf[1] : 0U;
+    return is_ble_elm_blocked_uds_sid(sid, has_sub, sub);
+  }
+  // ATCAF0 raw CAN frame: only allow standard ISO-TP Single-Frame or First-Frame carrying allowed SIDs
+  const uint8_t pci = (uint8_t)(buf[0] >> 4);
+  if (pci == 0x00U) {
+    const uint8_t sf_len = (uint8_t)(buf[0] & 0x0FU);
+    if (sf_len == 0U || len < 2U) return true;
+    const uint8_t sid = buf[1];
+    const bool has_sub = (sf_len >= 2U && len >= 3U);
+    const uint8_t sub = has_sub ? buf[2] : 0U;
+    return is_ble_elm_blocked_uds_sid(sid, has_sub, sub);
+  }
+  if (pci == 0x01U) {
+    if (len < 3U) return true;
+    const uint8_t sid = buf[2];
+    const bool has_sub = (len >= 4U);
+    const uint8_t sub = has_sub ? buf[3] : 0U;
+    return is_ble_elm_blocked_uds_sid(sid, has_sub, sub);
+  }
+  return true;
+}
+
 void sync_default_rx_for_tx() {
   if (s_rx_custom) return;
   if (s_can_ext) {
@@ -1141,6 +1204,11 @@ void gunkdong_elm_execute_line(const char *raw_line) {
         parg++; // "ATSP00" -> '0'
       }
       const char pchar = (parg[0] != '\0' && parg[1] == '\0') ? parg[0] : '\0';
+      if (is_ble_elm_session() && pchar == 'B') {
+        write_str("ACCESS DENIED (USB ONLY)");
+        write_prompt();
+        return;
+      }
       s_raw_can_stn       = false;
       s_auto_proto_locked = false;
       bool ok = true;
@@ -1238,7 +1306,13 @@ void gunkdong_elm_execute_line(const char *raw_line) {
       const char *arg = &cmd[2];
       const size_t alen = strlen(arg);
       if (alen == 3U && is_all_hex_chars(arg, 3U)) {
-        s_tx_id = (uint32_t)strtoul(arg, nullptr, 16) & 0x7FFUL;
+        const uint32_t req_id = (uint32_t)strtoul(arg, nullptr, 16) & 0x7FFUL;
+        if (is_ble_elm_session() && !is_ble_elm_allowed_can_id(req_id, false, false)) {
+          write_str("ACCESS DENIED (USB ONLY)");
+          write_prompt();
+          return;
+        }
+        s_tx_id = req_id;
         if (!is_kline_protocol(s_proto)) {
           s_can_ext = false;
         }
@@ -1247,6 +1321,11 @@ void gunkdong_elm_execute_line(const char *raw_line) {
         write_line("OK");
       } else if (alen == 6U && is_all_hex_chars(arg, 6U)) {
         if (is_kline_protocol(s_proto)) {
+          if (is_ble_elm_session()) {
+            write_str("ACCESS DENIED (USB ONLY)");
+            write_prompt();
+            return;
+          }
           if (parse_hex_bytes(arg, s_kline_hdr, 3) == 3U) {
             s_kline_hdr_custom = true;
             write_line("OK");
@@ -1255,13 +1334,25 @@ void gunkdong_elm_execute_line(const char *raw_line) {
           }
         } else {
           // 24-bit ELM shorthand for 29-bit CAN header (prefixes priority 0x18 / raw)
-          s_tx_id = (uint32_t)strtoul(arg, nullptr, 16) & 0x1FFFFFFFUL;
+          const uint32_t req_id = (uint32_t)strtoul(arg, nullptr, 16) & 0x1FFFFFFFUL;
+          if (is_ble_elm_session() && !is_ble_elm_allowed_can_id(req_id, s_can_ext, false)) {
+            write_str("ACCESS DENIED (USB ONLY)");
+            write_prompt();
+            return;
+          }
+          s_tx_id = req_id;
           s_tx_id_custom = true;
           sync_default_rx_for_tx();
           write_line("OK");
         }
       } else if (alen == 8U && is_all_hex_chars(arg, 8U)) {
-        s_tx_id = (uint32_t)strtoul(arg, nullptr, 16) & 0x1FFFFFFFUL;
+        const uint32_t req_id = (uint32_t)strtoul(arg, nullptr, 16) & 0x1FFFFFFFUL;
+        if (is_ble_elm_session() && !is_ble_elm_allowed_can_id(req_id, true, false)) {
+          write_str("ACCESS DENIED (USB ONLY)");
+          write_prompt();
+          return;
+        }
+        s_tx_id = req_id;
         s_can_ext = true;
         s_tx_id_custom = true;
         sync_default_rx_for_tx();
@@ -1298,7 +1389,13 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     } else if (strncmp(cmd, "FCSH", 4) == 0) {
       const size_t alen = strlen(&cmd[4]);
       if ((alen == 3U || alen == 6U || alen == 8U) && is_all_hex_chars(&cmd[4], alen)) {
-        s_fc_id = (uint32_t)strtoul(&cmd[4], nullptr, 16);
+        const uint32_t req_fc = (uint32_t)strtoul(&cmd[4], nullptr, 16);
+        if (is_ble_elm_session() && !is_ble_elm_allowed_can_id(req_fc, alen > 3U, true)) {
+          write_str("ACCESS DENIED (USB ONLY)");
+          write_prompt();
+          return;
+        }
+        s_fc_id = req_fc;
         write_line("OK");
       } else {
         write_line("?");
@@ -1333,10 +1430,16 @@ void gunkdong_elm_execute_line(const char *raw_line) {
   // 2. "ST..." EXTENDED STN1170 / OBDLINK COMMANDS (Wired USB-C Only)
   // ==========================================================================
   if (strncmp(up_nospace, "ST", 2) == 0) {
-    // Over BLE 4.0+ ELM327 (0xFFF0 / 0xFFE0), answer "STI" and other STN probes with "?"
-    // so Car Scanner / OBD Fusion drive standard ELM327 v1.4b BLE framing instead of OBDLink MX+.
-    if (s_tx_sink != nullptr) {
-      write_line("?");
+    // Over BLE 4.0+ ELM327 (0xFFF0 / 0xFFE0), explicitly deny STN SW-CAN / HVWU / STPX writes,
+    // while answering "STI" and passive STN probes with "?" for Car Scanner ELM327 v1.4b compatibility.
+    if (is_ble_elm_session()) {
+      if (strncmp(up_nospace, "STCSWM", 6) == 0 ||
+          strncmp(up_nospace, "STPX", 4) == 0 ||
+          strncmp(up_nospace, "STP6", 4) == 0) {
+        write_str("ACCESS DENIED (USB ONLY)");
+      } else {
+        write_line("?");
+      }
       write_prompt();
       return;
     }
@@ -1488,6 +1591,22 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     return;
   }
 
+  // Sandbox wireless BLE ELM327 (ROLE_ELM): block SW-CAN / I-Bus TX, non-OBD CAN IDs, and UDS write/security SIDs
+  if (is_ble_elm_session()) {
+    const bool bad_bus = (s_can_bus != CAN_BUS_PBUS) ||
+                         (s_proto == EP_SWCAN11_33K) ||
+                         (s_proto == EP_SWCAN29_33K) ||
+                         is_kline_protocol(s_proto);
+    const bool bad_id  = !is_ble_elm_allowed_can_id(s_tx_id, s_can_ext, false) ||
+                         (s_fc_id != 0U && !is_ble_elm_allowed_can_id(s_fc_id, s_can_ext, true));
+    const bool bad_sid = is_ble_elm_blocked_payload(s_hex_req, n_bytes, s_caf && !s_raw_can_stn);
+    if (bad_bus || bad_id || bad_sid) {
+      write_str("ACCESS DENIED (USB ONLY)");
+      write_prompt();
+      return;
+    }
+  }
+
   const bool is_obd_0100 = (n_bytes == 2U && s_hex_req[0] == 0x01U && s_hex_req[1] == 0x00U);
   const bool in_auto_search = (s_proto == EP_AUTO) || (s_proto_auto && !s_auto_proto_locked);
 
@@ -1500,7 +1619,7 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     bool unacked_bus = false;
     bool ok = execute_can_exchange(s_tx_id, s_can_ext, s_hex_req, (uint16_t)n_bytes,
                                    can_budget, resp_limit, true, &unacked_bus);
-    if (!ok && s_proto == EP_AUTO && s_kline_pin != 0U &&
+    if (!ok && !is_ble_elm_session() && s_proto == EP_AUTO && s_kline_pin != 0U &&
         gunkdong_kline_is_populated(s_kline_pin, false) &&
         gunkdong_read_vbat_mv(nullptr) >= 7000U) {
       // Only probe K-Line on real >= 7.0 V OBD Pin 16 battery power (never on 5V USB desk power)

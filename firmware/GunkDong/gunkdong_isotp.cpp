@@ -33,9 +33,10 @@ uint8_t  s_tx_bs_count   = 0;
 uint32_t s_tx_stmin_us   = 1500;
 int64_t  s_tx_next_cf_us = 0;
 uint32_t s_tx_fc_wait_ms = 0;
-uint8_t  s_tx_fc_wft_cnt = 0;
-bool     s_tx_done_latched = false;
-bool     s_tx_last_ok      = false;
+uint8_t      s_tx_fc_wft_cnt   = 0;
+bool         s_tx_done_latched = false;
+bool         s_tx_last_ok      = false;
+IsotpTxError s_tx_last_err     = ISOTP_TX_ERR_NONE;
 
 // RX Reassembly State Machine
 RxState    s_rx_state      = RX_IDLE;
@@ -69,13 +70,13 @@ uint32_t decode_stmin_us(uint8_t stmin_raw, uint8_t bus, uint16_t custom_floor_u
   return us;
 }
 
-bool send_isotp_frame(uint32_t id, const uint8_t *raw, uint8_t used_len) {
+GdTwaiTxStatus send_isotp_frame_ex(uint32_t id, const uint8_t *raw, uint8_t used_len) {
   uint8_t frame[8];
   memset(frame, s_cfg.pad_byte, sizeof(frame));
   memcpy(frame, raw, used_len);
   const uint8_t dlc = s_cfg.pad_enable ? 8U : used_len;
   s_last_tp_ms = millis();
-  return gunkdong_twai_tx(s_cfg.bus, id, s_cfg.is_ext, false, frame, dlc, 30);
+  return gunkdong_twai_tx_ex(s_cfg.bus, id, s_cfg.is_ext, false, frame, dlc, 30);
 }
 
 bool send_flow_control(uint8_t fs_nibble, uint32_t reply_tx_id) {
@@ -144,6 +145,7 @@ void gunkdong_isotp_reset() {
   s_tx_offset = 0;
   s_tx_done_latched = false;
   s_tx_last_ok = false;
+  s_tx_last_err = ISOTP_TX_ERR_NONE;
 
   s_rx_state = RX_IDLE;
   s_rx_offset = 0;
@@ -175,15 +177,20 @@ bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len) {
 
   s_tx_done_latched = false;
   s_tx_last_ok = false;
+  s_tx_last_err = ISOTP_TX_ERR_NONE;
 
   if (len <= 7U) {
     uint8_t sf[8];
     sf[0] = (uint8_t)(len & 0x0FU);
     memcpy(&sf[1], pdu, len);
-    const bool ok = send_isotp_frame(s_cfg.tx_id, sf, (uint8_t)(1U + len));
+    const GdTwaiTxStatus tw_st = send_isotp_frame_ex(s_cfg.tx_id, sf, (uint8_t)(1U + len));
+    if (tw_st != GD_TWAI_TX_OK) {
+      s_tx_last_err = (tw_st == GD_TWAI_TX_BUS_OFF) ? ISOTP_TX_ERR_BUS_OFF : ISOTP_TX_ERR_NO_ACK;
+      return false;
+    }
     s_tx_done_latched = true;
-    s_tx_last_ok = ok;
-    return ok;
+    s_tx_last_ok = true;
+    return true;
   }
 
   // Multi-frame First Frame (FF: 0x1N LL + first 6 bytes)
@@ -198,10 +205,11 @@ bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len) {
   ff[1] = (uint8_t)(len & 0xFFU);
   memcpy(&ff[2], s_tx_buf, 6U);
 
-  if (!send_isotp_frame(s_cfg.tx_id, ff, 8U)) {
+  const GdTwaiTxStatus ff_st = send_isotp_frame_ex(s_cfg.tx_id, ff, 8U);
+  if (ff_st != GD_TWAI_TX_OK) {
     s_tx_state = TX_IDLE;
-    s_tx_done_latched = true;
     s_tx_last_ok = false;
+    s_tx_last_err = (ff_st == GD_TWAI_TX_BUS_OFF) ? ISOTP_TX_ERR_BUS_OFF : ISOTP_TX_ERR_NO_ACK;
     return false;
   }
 
@@ -230,6 +238,10 @@ bool gunkdong_isotp_tx_succeeded(bool *out_done_event) {
   }
   s_tx_done_latched = false;
   return s_tx_last_ok;
+}
+
+IsotpTxError gunkdong_isotp_get_last_tx_error() {
+  return s_tx_last_err;
 }
 
 bool gunkdong_isotp_on_can_rx(const GunkCanMsg &msg) {
@@ -263,11 +275,13 @@ bool gunkdong_isotp_on_can_rx(const GunkCanMsg &msg) {
         s_tx_state = TX_IDLE;
         s_tx_done_latched = true;
         s_tx_last_ok = false;
+        s_tx_last_err = ISOTP_TX_ERR_FC_WFT_MAX;
       }
-    } else { // Overflow / Abort
+    } else { // Overflow (0x32) / Invalid FS -> abort immediately
       s_tx_state = TX_IDLE;
       s_tx_done_latched = true;
       s_tx_last_ok = false;
+      s_tx_last_err = ISOTP_TX_ERR_FC_OVFLW;
     }
     return true;
   }
@@ -356,12 +370,13 @@ void gunkdong_isotp_service() {
 
   const uint32_t now_ms = millis();
 
-  // Check N_Bs FlowControl wait timeout (1,500 ms automotive tolerance)
+  // Check strict ISO 15765-2 N_Bs FlowControl wait timeout (1,000 ms)
   if (s_tx_state == TX_WAIT_FC) {
-    if ((uint32_t)(now_ms - s_tx_fc_wait_ms) > 1500UL) {
+    if ((uint32_t)(now_ms - s_tx_fc_wait_ms) >= 1000UL) {
       s_tx_state = TX_IDLE;
       s_tx_done_latched = true;
       s_tx_last_ok = false;
+      s_tx_last_err = ISOTP_TX_ERR_FC_TIMEOUT;
     }
   }
 
@@ -375,9 +390,13 @@ void gunkdong_isotp_service() {
       const uint8_t chunk = (rem > 7U) ? 7U : (uint8_t)rem;
       memcpy(&cf[1], &s_tx_buf[s_tx_offset], chunk);
 
-      if (!send_isotp_frame(s_cfg.tx_id, cf, (uint8_t)(1U + chunk))) {
-        // Retry slightly later if hardware queue is momentarily full
-        s_tx_next_cf_us = now_us + 500;
+      const GdTwaiTxStatus cf_st = send_isotp_frame_ex(s_cfg.tx_id, cf, (uint8_t)(1U + chunk));
+      if (cf_st != GD_TWAI_TX_OK) {
+        // Any unacknowledged or failed Consecutive Frame immediately aborts the transfer!
+        s_tx_state = TX_IDLE;
+        s_tx_done_latched = true;
+        s_tx_last_ok = false;
+        s_tx_last_err = (cf_st == GD_TWAI_TX_BUS_OFF) ? ISOTP_TX_ERR_BUS_OFF : ISOTP_TX_ERR_CF_NO_ACK;
       } else {
         s_tx_offset = (uint16_t)(s_tx_offset + chunk);
         s_tx_seq = (uint8_t)((s_tx_seq + 1U) & 0x0FU);
@@ -387,6 +406,7 @@ void gunkdong_isotp_service() {
           s_tx_state = TX_IDLE;
           s_tx_done_latched = true;
           s_tx_last_ok = true;
+          s_tx_last_err = ISOTP_TX_ERR_NONE;
         } else if (s_tx_bs_limit != 0 && s_tx_bs_count >= s_tx_bs_limit) {
           s_tx_state = TX_WAIT_FC;
           s_tx_fc_wait_ms = now_ms;
@@ -397,9 +417,9 @@ void gunkdong_isotp_service() {
     }
   }
 
-  // Check N_Cr Consecutive Frame RX timeout (1,500 ms)
+  // Check ISO 15765-2 N_Cr Consecutive Frame RX timeout (1,000 ms)
   if (s_rx_state == RX_COLLECT_CF) {
-    if ((uint32_t)(now_ms - s_rx_last_cf_ms) > 1500UL) {
+    if ((uint32_t)(now_ms - s_rx_last_cf_ms) >= 1000UL) {
       s_rx_state = RX_IDLE;
     }
   }

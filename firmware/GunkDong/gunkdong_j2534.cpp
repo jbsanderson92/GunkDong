@@ -303,8 +303,10 @@ void sync_isotp_from_channel(const J2534Channel &ch, uint32_t tx_id) {
   gunkdong_isotp_configure(icfg);
 }
 
-void transmit_can_or_hvwu(const J2534Channel &ch, uint32_t can_id, bool extd,
-                          uint32_t tx_flags, const uint8_t *payload, uint8_t dlc) {
+GdTwaiTxStatus transmit_can_or_hvwu(const J2534Channel &ch, uint32_t can_id, bool extd,
+                                    uint32_t tx_flags, const uint8_t *payload, uint8_t dlc,
+                                    uint32_t timeout_ms) {
+  const int wait_ms = (timeout_ms == 0UL) ? 35 : ((timeout_ms > 250UL) ? 250 : (int)timeout_ms);
   const bool hv_wake = (ch.bus == CAN_BUS_IBUS) &&
                        ((tx_flags & (J2534_FLG_SW_CAN_HV_TX | J2534_FLG_SW_CAN_HV_TX_ALT)) != 0);
   if (hv_wake) {
@@ -313,13 +315,14 @@ void transmit_can_or_hvwu(const J2534Channel &ch, uint32_t can_id, bool extd,
     gunkdong_led_set_hvwu(true);
     gunkdong_swcan_set_mode(SWCAN_MODE_HVWU_12V, false);
     delayMicroseconds(250);
-    gunkdong_twai_tx(CAN_BUS_IBUS, can_id, extd, false, payload, dlc, 35);
+    const GdTwaiTxStatus st = gunkdong_twai_tx_ex(CAN_BUS_IBUS, can_id, extd, false, payload, dlc,
+                                                  (wait_ms < 35) ? 35 : wait_ms);
     delay(5);
     gunkdong_swcan_set_mode((prev == SWCAN_MODE_SLEEP) ? SWCAN_MODE_NORMAL_33K : prev, false);
     gunkdong_led_set_hvwu(false);
-  } else {
-    gunkdong_twai_tx(ch.bus, can_id, extd, false, payload, dlc, 30);
+    return st;
   }
+  return gunkdong_twai_tx_ex(ch.bus, can_id, extd, false, payload, dlc, wait_ms);
 }
 
 void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl);
@@ -344,7 +347,7 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
       char vers[240];
       memset(vers, 0, sizeof(vers));
       snprintf(&vers[0], 79, "GunkDong ESP32-C6 FW %s", GUNKDONG_FW_VERSION_STR);
-      snprintf(&vers[80], 79, "2.0.0");
+      snprintf(&vers[80], 79, "2.0.1");
       snprintf(&vers[160], 79, "04.04");
       send_j2534_rsp(hdr.op, hdr.seq, J2534_STATUS_NOERROR, 0UL, vers, sizeof(vers));
       break;
@@ -391,14 +394,9 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
         if (ch.is_isotp) sync_isotp_from_channel(ch, 0x240UL);
       } else if (req.protocol_id == J2534_PROTO_ISO9141 || req.protocol_id == J2534_PROTO_ISO14230 ||
                  req.protocol_id == J2534_PROTO_ISO9141_PS || req.protocol_id == J2534_PROTO_ISO14230_PS) {
-        ch.is_kline = true;
-        ch.kline_pin = 7U;
-        const uint32_t br = (req.baudrate != 0) ? req.baudrate : 10400UL;
-        const KlineStatus ks = gunkdong_kline_select_pin(ch.kline_pin, br, 5000U, true, false);
-        if (ks == KLINE_ERR_UNPOPULATED) {
-          send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_FAILED, 7UL);
-          break;
-        }
+        // K-Line (ISO9141/ISO14230) is disabled in v2.0.1 firmware
+        send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_INVALID_PROTOCOL_ID, req.protocol_id);
+        break;
       } else {
         send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_INVALID_PROTOCOL_ID, req.protocol_id);
         break;
@@ -486,23 +484,47 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
             send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_INVALID_MSG, sent_cnt);
             return;
           }
+          const uint16_t pdu_len = (uint16_t)(wm.data_size - 4U);
           const uint32_t tx_id = parse_be32(mdata);
           sync_isotp_from_channel(*ch, tx_id);
-          if (!gunkdong_isotp_start_tx(&mdata[4], (uint16_t)(wm.data_size - 4U))) {
-            send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_FAILED, sent_cnt);
+          if (!gunkdong_isotp_start_tx(&mdata[4], pdu_len)) {
+            const IsotpTxError ierr = gunkdong_isotp_get_last_tx_error();
+            const int32_t jerr = (ierr == ISOTP_TX_ERR_BUS_OFF) ? J2534_ERR_FAILED : J2534_ERR_TIMEOUT;
+            const uint32_t reason = (ierr == ISOTP_TX_ERR_BUS_OFF) ? 0xB0FFUL : 0xAC00UL;
+            send_j2534_rsp(hdr.op, hdr.seq, jerr, (reason << 16) | (sent_cnt & 0xFFFFUL));
             return;
           }
-          if (timeout_ms > 0) {
+          if (gunkdong_isotp_tx_busy()) {
+            const uint32_t wait_limit = (timeout_ms == 0UL)
+                                            ? (1150UL + (uint32_t)pdu_len * 2UL)
+                                            : ((timeout_ms >= 1000UL) ? (timeout_ms + 50UL) : timeout_ms);
             const uint32_t t0 = millis();
-            while (gunkdong_isotp_tx_busy() && (uint32_t)(millis() - t0) < timeout_ms) {
+            while (gunkdong_isotp_tx_busy() && (uint32_t)(millis() - t0) < wait_limit) {
               gunkdong_twai_service();
               GunkCanMsg cm;
               while (gunkdong_twai_rx_pop(cm)) {
                 gunkdong_j2534_on_can_rx(cm);
               }
               gunkdong_isotp_service();
-              delayMicroseconds(200);
+              delayMicroseconds(150);
             }
+            if (gunkdong_isotp_tx_busy()) {
+              gunkdong_isotp_abort_tx_clean();
+              send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_TIMEOUT, (0xFC30UL << 16) | (sent_cnt & 0xFFFFUL));
+              return;
+            }
+          }
+          if (!gunkdong_isotp_tx_succeeded(nullptr)) {
+            const IsotpTxError ierr = gunkdong_isotp_get_last_tx_error();
+            int32_t jerr = J2534_ERR_TIMEOUT;
+            uint32_t reason = 0xFC30UL;
+            if (ierr == ISOTP_TX_ERR_FC_OVFLW)        { jerr = J2534_ERR_FAILED;  reason = 0xFC32UL; }
+            else if (ierr == ISOTP_TX_ERR_FC_WFT_MAX) { jerr = J2534_ERR_TIMEOUT; reason = 0xFC31UL; }
+            else if (ierr == ISOTP_TX_ERR_CF_NO_ACK)  { jerr = J2534_ERR_TIMEOUT; reason = 0xCF00UL; }
+            else if (ierr == ISOTP_TX_ERR_BUS_OFF)    { jerr = J2534_ERR_FAILED;  reason = 0xB0FFUL; }
+            else if (ierr == ISOTP_TX_ERR_NO_ACK)     { jerr = J2534_ERR_TIMEOUT; reason = 0xAC00UL; }
+            send_j2534_rsp(hdr.op, hdr.seq, jerr, (reason << 16) | (sent_cnt & 0xFFFFUL));
+            return;
           }
           if (ch->loopback) {
             enqueue_rx_msg(ch->channel_id, ch->protocol_id, J2534_RX_TX_MSG_TYPE,
@@ -517,7 +539,14 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
           const uint32_t can_id = parse_be32(mdata);
           const bool extd = ((ch->flags | wm.tx_flags) & J2534_FLG_CAN_29BIT_ID) != 0;
           const uint8_t dlc = (uint8_t)(wm.data_size - 4U);
-          transmit_can_or_hvwu(*ch, can_id, extd, wm.tx_flags, &mdata[4], dlc);
+          const GdTwaiTxStatus tw_st = transmit_can_or_hvwu(*ch, can_id, extd, wm.tx_flags,
+                                                            &mdata[4], dlc, timeout_ms);
+          if (tw_st != GD_TWAI_TX_OK) {
+            const int32_t jerr = (tw_st == GD_TWAI_TX_BUS_OFF) ? J2534_ERR_FAILED : J2534_ERR_TIMEOUT;
+            const uint32_t reason = (tw_st == GD_TWAI_TX_BUS_OFF) ? 0xB0FFUL : 0xAC00UL;
+            send_j2534_rsp(hdr.op, hdr.seq, jerr, (reason << 16) | (sent_cnt & 0xFFFFUL));
+            return;
+          }
           if (ch->loopback) {
             enqueue_rx_msg(ch->channel_id, ch->protocol_id, J2534_RX_TX_MSG_TYPE,
                            (uint32_t)esp_timer_get_time(), mdata, wm.data_size);
@@ -727,9 +756,7 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
       memcpy(&req, pl, sizeof(req));
 
       if (req.ioctl_id == IOCTL_READ_VBATT) {
-        bool pop = false;
-        uint16_t mv = gunkdong_read_vbat_mv(&pop);
-        if (mv < 5000U) mv = 12600U; // Clean desk USB fallback
+        const uint16_t mv = gunkdong_read_vbat_mv(nullptr);
         send_j2534_rsp(hdr.op, hdr.seq, J2534_STATUS_NOERROR, (uint32_t)mv);
         break;
       }
@@ -1041,7 +1068,7 @@ void gunkdong_j2534_service() {
         const uint32_t cid = parse_be32(ps.data);
         const bool extd = ((ch->flags | ps.tx_flags) & J2534_FLG_CAN_29BIT_ID) != 0;
         const uint8_t dlc = (ps.data_size - 4U <= 8U) ? (uint8_t)(ps.data_size - 4U) : 8U;
-        transmit_can_or_hvwu(*ch, cid, extd, ps.tx_flags, &ps.data[4], dlc);
+        (void)transmit_can_or_hvwu(*ch, cid, extd, ps.tx_flags, &ps.data[4], dlc, 15UL);
       }
     }
   }

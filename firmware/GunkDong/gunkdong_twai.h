@@ -47,10 +47,21 @@ struct GunkCanMsg {
   uint8_t  data[8];
 };
 
+enum GdTwaiTxStatus : uint8_t {
+  GD_TWAI_TX_OK        = 0,
+  GD_TWAI_TX_BAD_ARG   = 1,
+  GD_TWAI_TX_DISABLED  = 2,
+  GD_TWAI_TX_BUS_OFF   = 3,
+  GD_TWAI_TX_NO_ACK    = 4,
+  GD_TWAI_TX_TIMEOUT   = 5,
+};
+
 bool gunkdong_twai_init();
 bool gunkdong_twai_reconfig(uint8_t bus, uint32_t bitrate, bool listen_only, bool enabled = true);
 bool gunkdong_twai_set_filter(uint8_t bus, uint32_t id, uint32_t mask, bool is_ext);
 
+GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr,
+                                   const uint8_t *data, uint8_t dlc, int timeout_ms = 25);
 bool gunkdong_twai_tx(uint8_t bus, uint32_t id, bool extd, bool rtr,
                       const uint8_t *data, uint8_t dlc, int timeout_ms = 25);
 bool gunkdong_twai_rx_pop(GunkCanMsg &out_msg);
@@ -63,6 +74,7 @@ uint32_t gunkdong_twai_get_bitrate(uint8_t bus);
 uint8_t  gunkdong_twai_get_error_flags(uint8_t bus);
 uint32_t gunkdong_twai_get_rx_missed(uint8_t bus);
 uint32_t gunkdong_twai_get_err_isr_count();
+void     gunkdong_twai_note_can_vbat_mv(uint16_t mv);
 uint16_t gunkdong_peek_vbat_mv();
 
 void      gunkdong_swcan_set_mode(SwcanMode mode, bool auto_reconfig_bitrate = true);

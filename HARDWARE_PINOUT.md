@@ -44,7 +44,7 @@ For **2003–2011 Saab 9-3 NG (`9440`)** diagnostics, logging, and ECU flashing,
 | `Rs` / `S` (`Pin 8`) | Common `GND` | High-speed (unsloped) operating mode |
 
 > [!WARNING]
-> **Remove Onboard `120 Ω` Termination:** Commercial `VP230` breakout boards carry a `120 Ω` resistor (`121`) across `CANH` and `CANL`. **Desolder it** — the vehicle's P-Bus already contains two factory `120 Ω` terminators (`60 Ω` bus impedance).
+> **Mandatory Removal of `R2` (`120 Ω` SMD Resistor Labeled `121`):** Commercial blue `SN65HVD230` (`VP230`) breakout boards carry `R2` (`121` = `120 Ω` termination across `CANH` and `CANL`) at the bottom edge. **You MUST desolder `R2` (`121`)** — the vehicle's P-Bus already contains two factory `120 Ω` terminators (`60 Ω` bus impedance). Keep `R1` (`103` = `10 kΩ` `Rs` slope-control resistor) populated. *(Note: the early prototype open-case photo showed `R2` prior to removal.)*
 
 ---
 
@@ -78,7 +78,7 @@ For **2003–2011 Saab 9-3 NG (`9440`)** diagnostics, logging, and ECU flashing,
 To power a connected **`GunkDiag™`** touchscreen handheld (`ES3C35P` or `Waveshare ESP32-P4-3.5`) directly over a single USB-C cable from the car's OBD-II port:
 1. Route **OBD-II `Pin 16` (`+12 V`)** through a reverse-polarity Schottky diode (`SS14` / `1N5819`, `>= 40 V`) to the `+12V_PROT` node.
 2. Feed `+12V_PROT` into **both** `TH8056KDC Pin 7 (VBAT)` and a **`12 V` → `5 V` (`>= 1.5 A`) automotive buck converter `IN+`**.
-3. Connect the buck converter's **`+5 V OUT`** to the `ESP32-C6` **`5V` (`VBUS`)** pin (and bridge `J1962 Pins 4 + 5` to common `GND`).
+3. **Mandatory Schottky Diode OR-ing (`1N5819` / `SS14`) on `5 V` Buck Output:** Place a `1N5819` or `SS14` Schottky diode in series between the buck converter's **`+5 V OUT`** (anode) and the `ESP32-C6` **`5V` (`VBUS`)** pad (**cathode toward SuperMini `5V` pad**), in addition to or replacing any buck cutoff switch, so simultaneous Car `+12 V` + Laptop USB-C (`Tech2Win` / `J2534`) cannot backfeed either way even if a switch isn't flipped. (Bridge `J1962 Pins 4 + 5` to common `GND`.)
 
 > [!CAUTION]
 > **NEVER Connect Car `+12 V` and a Laptop/PC Simultaneously on a Switchless `5 V`-Buck Handheld-Wired Unit!**  
@@ -94,7 +94,7 @@ If you are building `GunkDong` for **Windows PC / Laptop use** (`TrionicCANFlash
 
 ### D. Optional `VBAT` Analog Sense (`GPIO0`) & Onboard `WS2812` RGB Status LED (`GPIO8`)
 
-- **Optional `GPIO0` Battery Divider (`100 kΩ / 22 kΩ`):** Connect `100 kΩ` from `+12V_PROT` to `GPIO0` and `22 kΩ` from `GPIO0` to `GND` (`12.6 V` → `2.27 V` at `GPIO0`). If left unpopulated, the firmware automatically discharges floating stray capacitance on `GPIO0`, detects that no divider is fitted, clears `GD_CAP_VBAT_ADC_POP`, and gracefully falls back to snooped CAN battery voltage or `0.0V`.
+- **`GPIO0` Battery Divider (`100 kΩ / 22 kΩ` — Populate for J2534 `READ_VBATT` Interlocks):** Connect `100 kΩ` from `+12V_PROT` (`OBD Pin 16`) to `GPIO0` and `22 kΩ` from `GPIO0` to `GND` (`12.6 V` → `2.27 V` at `GPIO0`). Populate this divider if using J2534 software that checks `READ_VBATT` voltage interlocks. If left unpopulated (or on USB desk power with no live CAN battery frame within `1.5 s`), `v2.0.1` honestly reports `0 mV` (`0.00 V`).
 - **Onboard `GPIO8` `WS2812` Status LED Palette (Dimmed Automotive Brightness):**
   - **Deep Blue:** Idle / Waiting to auto-detect host USB protocol
   - **Saab Green:** Host protocol linked (`COBS_NATIVE`, `ELM327/STN`, `GVRET`, or `SLCAN`)

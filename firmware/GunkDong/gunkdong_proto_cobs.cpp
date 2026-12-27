@@ -219,25 +219,40 @@ void fill_full_heartbeat(GunkDongTelemetryRsp &t) {
 }
 
 // BLE-sink admission control:
-//   1. 1-to-1 lifetime binding: once bound_host_id != 0 an unauthenticated BLE client may only
-//      PING, authenticate via GD_CMD_HELLO_INFO (GdHelloAuthReq), or attempt a bind.
-//   2. 0xFFF0 ELM327 phone lock: while a phone is attached only passive read-only commands pass.
+//   1. Over wired USB-C: always trusted, and GD_CMD_HELLO_INFO (GdHelloAuthReq) updates & saves s_bound_host_id.
+//   2. Over wireless BLE COBS: until gunkdong_ble_cobs_peer_authorized() succeeds (matching saved P4 ID
+//      or first-time bind within the 60s pairing window), ONLY HELLO / auth handshake packets pass;
+//      all raw CAN TX, ISO-TP TX, 12V SW-CAN HVWU, NVS config writes, autonomous writes, and BLKX are rejected!
+//   3. 0xFFF0 ELM327 phone lock: while a phone is attached only passive read-only commands pass.
 bool ble_sink_admit(const GunkCobsHdr &hdr, const uint8_t *payload) {
   if (s_active_sink != GD_COBS_SINK_BLE) {
-    return true;   // wired USB-C always works (and can always clear / rebind)
+    if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReq)) {
+      GdHelloAuthReq auth;
+      memcpy(&auth, payload, sizeof(auth));
+      gunkdong_ble_cobs_try_auth(auth.host_bind_id);
+    }
+    return true;   // wired USB-C always trusted (and can always clear / rebind)
   }
+
   if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReq)) {
     GdHelloAuthReq auth;
     memcpy(&auth, payload, sizeof(auth));
     gunkdong_ble_cobs_try_auth(auth.host_bind_id);
   }
   if (!gunkdong_ble_cobs_peer_authorized()) {
-    const bool bind_attempt = (hdr.cmd == GD_CMD_BLE_SET_CFG) &&
-                              (hdr.payload_len >= sizeof(GdBleConfig)) &&
-                              (payload[offsetof(GdBleConfig, require_bonding)] == GD_BLE_BIND_HOST_REQ);
-    if (hdr.cmd != GD_CMD_PING && !bind_attempt) {
-      send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY, GD_DETAIL_BIND_REQUIRED);
-      return false;
+    if (hdr.cmd == GD_CMD_BLE_SET_CFG && hdr.payload_len >= sizeof(GdBleConfig)) {
+      GdBleConfig bcfg;
+      memcpy(&bcfg, payload, sizeof(bcfg));
+      if (bcfg.require_bonding == GD_BLE_BIND_HOST_REQ &&
+          bcfg.passkey != 0U && bcfg.clear_bonds == 0U) {
+        gunkdong_ble_cobs_try_auth(bcfg.passkey);
+      }
+    }
+    if (!gunkdong_ble_cobs_peer_authorized()) {
+      if (hdr.cmd != GD_CMD_HELLO_INFO && hdr.cmd != GD_CMD_PING) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY, GD_DETAIL_BIND_REQUIRED);
+        return false;
+      }
     }
   }
   if (gunkdong_ble_is_elm_phone_connected()) {
@@ -371,8 +386,14 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       memcpy(&f, payload, sizeof(f));
       const bool extd = (f.flags & 0x01U) != 0;
       const bool rtr  = (f.flags & 0x02U) != 0;
-      const bool ok = gunkdong_twai_tx(f.bus, f.can_id, extd, rtr, f.data, f.dlc, 25);
-      send_status_rsp(hdr.seq, hdr.cmd, ok ? GD_STATUS_OK : GD_STATUS_ERR_CAN_TX);
+      const GdTwaiTxStatus tw_st = gunkdong_twai_tx_ex(f.bus, f.can_id, extd, rtr, f.data, f.dlc, 25);
+      if (tw_st == GD_TWAI_TX_OK) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK);
+      } else if (tw_st == GD_TWAI_TX_BUS_OFF) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUS_OFF, (uint16_t)tw_st);
+      } else {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_CAN_TX, (uint16_t)GD_STATUS_ERR_TIMEOUT);
+      }
       break;
     }
 
@@ -438,7 +459,13 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
 
       const uint8_t *pdu_bytes = &payload[sizeof(GunkIsotpPduHdr)];
       const bool started = gunkdong_isotp_start_tx(pdu_bytes, ph.pdu_len);
-      send_status_rsp(hdr.seq, hdr.cmd, started ? GD_STATUS_OK : GD_STATUS_ERR_CAN_TX, ph.pdu_len);
+      if (started) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK, ph.pdu_len);
+      } else {
+        const IsotpTxError ierr = gunkdong_isotp_get_last_tx_error();
+        const uint8_t st = (ierr == ISOTP_TX_ERR_BUS_OFF) ? GD_STATUS_ERR_BUS_OFF : GD_STATUS_ERR_CAN_TX;
+        send_status_rsp(hdr.seq, hdr.cmd, st, (uint16_t)ierr);
+      }
       break;
     }
 
@@ -959,6 +986,9 @@ bool gunkdong_cobs_feed_byte(uint8_t b, GdCobsSink sink) {
 }
 
 void gunkdong_cobs_on_can_rx(const GunkCanMsg &msg) {
+  if (s_active_sink == GD_COBS_SINK_BLE && !gunkdong_ble_cobs_peer_authorized()) {
+    return;
+  }
   const bool consumed_isotp = gdBlkxC6OwnsBus(msg.bus) ? true : gunkdong_isotp_on_can_rx(msg);
   if (msg.bus < CAN_BUS_COUNT && s_stream_raw[msg.bus] && !consumed_isotp) {
     GunkRawCanFrame rf;
@@ -983,8 +1013,16 @@ void gunkdong_cobs_service() {
   if (tx_done_evt) {
     GunkStatusRsp done_rsp;
     done_rsp.orig_cmd = GD_CMD_ISOTP_TX;
-    done_rsp.status = tx_ok ? GD_STATUS_OK : GD_STATUS_ERR_TIMEOUT;
-    done_rsp.detail = 0;
+    if (tx_ok) {
+      done_rsp.status = GD_STATUS_OK;
+      done_rsp.detail = 0;
+    } else {
+      const IsotpTxError ierr = gunkdong_isotp_get_last_tx_error();
+      done_rsp.status = (ierr == ISOTP_TX_ERR_BUS_OFF) ? GD_STATUS_ERR_BUS_OFF
+                      : (ierr == ISOTP_TX_ERR_CF_NO_ACK || ierr == ISOTP_TX_ERR_NO_ACK) ? GD_STATUS_ERR_CAN_TX
+                      : GD_STATUS_ERR_TIMEOUT;
+      done_rsp.detail = (uint16_t)ierr;
+    }
     send_cobs_packet(GD_EVT_ISOTP_DONE, s_evt_seq++, &done_rsp, sizeof(done_rsp));
   }
 

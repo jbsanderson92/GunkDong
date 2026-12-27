@@ -42,6 +42,7 @@ uint32_t s_last_t7_3b0_ms          = 0;
 // Passive decoded telemetry
 uint16_t s_ign060_word             = 0;
 uint16_t s_ibus_vbat_mv            = 0;
+uint32_t s_ibus_vbat_ms            = 0;
 uint16_t s_rpm                     = 0;
 uint16_t s_speed_kph10             = 0;
 int16_t  s_coolant_c               = -99;
@@ -294,6 +295,8 @@ void gunkdong_vehicle_on_can_rx(const GunkCanMsg &msg) {
         }
         if (msg.dlc >= 3U && msg.data[2] > 0U) {
           s_ibus_vbat_mv = (uint16_t)(((uint16_t)msg.data[2] + 30U) * 100U);
+          s_ibus_vbat_ms = (now_ms != 0U) ? now_ms : 1U;
+          gunkdong_twai_note_can_vbat_mv(s_ibus_vbat_mv);
         }
         break;
 
@@ -499,8 +502,7 @@ void gunkdong_vehicle_fill_telemetry(GunkDongTelemetryRsp &out_rsp) {
   strncpy(out_rsp.detected_veh_label, s_label, sizeof(out_rsp.detected_veh_label) - 1U);
   out_rsp.mcu_temp_c10 = s_mcu_temp_c10;
 
-  uint16_t adc_mv = gunkdong_read_vbat_mv(nullptr);
-  out_rsp.vbat_mv      = (adc_mv >= 5000U) ? adc_mv : s_ibus_vbat_mv;
+  out_rsp.vbat_mv      = gunkdong_read_vbat_mv(nullptr);
   out_rsp.pbus_active  = (s_last_pbus_rx_ms != 0U && (uint32_t)(now_ms - s_last_pbus_rx_ms) <= 2500UL) ? 1U : 0U;
   out_rsp.ibus_active  = (s_last_ibus_rx_ms != 0U && (uint32_t)(now_ms - s_last_ibus_rx_ms) <= 2500UL) ? 1U : 0U;
   out_rsp.k1_hw_present  = gunkdong_kline_is_populated(7U, false) ? 1U : 0U;

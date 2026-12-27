@@ -47,6 +47,16 @@ struct IsotpRxPdu {
   uint8_t  data[ISOTP_MAX_PDU_SIZE];
 };
 
+enum IsotpTxError : uint8_t {
+  ISOTP_TX_ERR_NONE       = 0,
+  ISOTP_TX_ERR_NO_ACK     = 1,
+  ISOTP_TX_ERR_BUS_OFF    = 2,
+  ISOTP_TX_ERR_FC_TIMEOUT = 3,
+  ISOTP_TX_ERR_FC_WFT_MAX = 4,
+  ISOTP_TX_ERR_FC_OVFLW   = 5,
+  ISOTP_TX_ERR_CF_NO_ACK  = 6,
+};
+
 void gunkdong_isotp_init();
 void gunkdong_isotp_reset();
 void gunkdong_isotp_configure(const IsotpConfig &cfg);
@@ -56,6 +66,7 @@ bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len);
 bool gunkdong_isotp_tx_busy();
 void gunkdong_isotp_abort_tx_clean();
 bool gunkdong_isotp_tx_succeeded(bool *out_done_event = nullptr);
+IsotpTxError gunkdong_isotp_get_last_tx_error();
 
 // Inspects an incoming CAN frame. Returns true if consumed by ISO-TP state machine.
 bool gunkdong_isotp_on_can_rx(const GunkCanMsg &msg);

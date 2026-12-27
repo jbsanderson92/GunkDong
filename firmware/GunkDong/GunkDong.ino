@@ -116,8 +116,15 @@ void service_factory_reset_button() {
   }
 
   if (btn_level == HIGH) {
-    // Released before 3000 ms -> cancel cleanly and restore normal LED state (zero NVS changes)
-    s_freset_hold_since_ms = 0U;
+    // Released before 3000 ms -> check for < 400 ms short tap (60s BLE pairing window + wake),
+    // otherwise cancel cleanly and restore normal LED state (zero NVS changes).
+    if (s_freset_hold_since_ms != 0U) {
+      const uint32_t tap_ms = (uint32_t)(now_ms - s_freset_hold_since_ms);
+      s_freset_hold_since_ms = 0U;
+      if (tap_ms >= 20UL && tap_ms < 400UL) {
+        gunkdong_ble_on_boot_button_tap();
+      }
+    }
     if (s_freset_led_overridden) {
       s_freset_led_overridden = false;
       gunkdong_led_set_factory_reset_override(0U, false);
@@ -464,7 +471,8 @@ void process_usb_rx() {
 }
 
 void process_ble_rx() {
-  // 1. Native GunkDiag COBS over BLE 5.0 (primary wireless handheld / mobile app link)
+  // 1. Native GunkDiag COBS over BLE 5.0 (strictly gated by gunkdong_ble_cobs_peer_authorized()
+  // inside GD_COBS_SINK_BLE so unauthorized peers can ONLY exchange HELLO / auth handshakes)
   int budget = 4096;
   while (budget-- > 0 && gunkdong_ble_cobs_available() > 0) {
     const int ch = gunkdong_ble_cobs_read();

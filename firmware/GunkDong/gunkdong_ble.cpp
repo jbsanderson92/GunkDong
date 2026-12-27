@@ -71,6 +71,8 @@ static constexpr uint32_t ADV_DISC_SETTLE_MS     = 150UL;
 static constexpr uint32_t ADV_RETRY_BUSY_MS      = 250UL;
 static constexpr uint32_t ELM_WRITE_ACK_GUARD_MS = 25UL;         // arduino-esp32 NimBLE #11938 write-ACK delay
 static constexpr uint32_t ELM_CHUNK_INTERVAL_MS  = 15UL;
+static constexpr uint32_t BLE_PAIRING_WINDOW_MS  = 60000UL;      // 60s wireless COBS pairing window
+static constexpr uint32_t BLE_PARKED_SLEEP_MS    = 300000UL;     // 5-min silent CAN parked BLE auto-sleep
 
 enum ActiveRole : uint8_t {
   ROLE_NONE = 0,
@@ -94,6 +96,10 @@ volatile uint16_t  s_peer_mtu               = 23U;
 volatile bool      s_peer_mtu_negotiated    = false;
 volatile bool      s_cobs_rx_seen           = false;
 volatile bool      s_cobs_link_up           = false;
+volatile bool      s_cobs_peer_authed       = false;
+volatile uint32_t  s_pairing_tap_ms         = 0U;
+uint32_t           s_last_bus_awake_ms      = 0U;
+bool               s_parked_ble_asleep      = false;
 volatile bool      s_elm_reset_needed       = false;
 volatile uint16_t  s_pending_disc_handle    = NO_CONN;
 
@@ -145,6 +151,15 @@ uint8_t            s_elm_tx_ring[ELM_TX_RING_SIZE];
 
 uint32_t nonzero_ms(uint32_t v) { return (v != 0U) ? v : 1U; }
 bool time_reached(uint32_t now_ms, uint32_t target_ms) { return (int32_t)(now_ms - target_ms) >= 0; }
+
+bool is_ble_pairing_window_open() {
+  const uint32_t now_ms = millis();
+  if (now_ms < BLE_PAIRING_WINDOW_MS) {
+    return true;
+  }
+  const uint32_t tap_ms = s_pairing_tap_ms;
+  return (tap_ms != 0U) && ((uint32_t)(now_ms - tap_ms) < BLE_PAIRING_WINDOW_MS);
+}
 
 // Zero-pollution BLE diagnostic logger: ONLY writes to USB-C Serial while USB host protocol is
 // completely idle (PROTO_IDLE_DETECT, zero incoming PC bytes) so binary COBS/J2534/GVRET/SLCAN is never touched.
@@ -467,6 +482,7 @@ void on_peer_connected(uint16_t handle) {
   s_peer_mtu              = 23U;
   s_peer_mtu_negotiated   = false;
   s_cobs_rx_seen          = false;
+  s_cobs_peer_authed      = false;
   s_adv_launched          = false;
   s_rearm_adv_at_ms       = 0U;
   s_force_fresh_adv       = false;
@@ -492,13 +508,14 @@ void on_peer_disconnected() {
   s_peer_mtu_negotiated   = false;
   s_cobs_rx_seen          = false;
   s_cobs_link_up          = false;
+  s_cobs_peer_authed      = false;
   s_elm_head              = 0U;
   s_elm_tail              = 0U;
   s_adv_launched          = false;
   if (was_elm) {
     s_elm_reset_needed = true;
   }
-  if (!s_usb_cobs_open && s_cfg.ble_enabled != 0U) {
+  if (!s_usb_cobs_open && s_cfg.ble_enabled != 0U && !s_parked_ble_asleep) {
     s_rearm_adv_at_ms = nonzero_ms(now + ADV_DISC_SETTLE_MS);
     s_force_fresh_adv = true;
   }
@@ -779,7 +796,8 @@ bool configure_raw_advertising(BLEAdvertising *adv) {
 }
 
 void ensure_advertising_started() {
-  if (!s_stack_started || !s_cfg.ble_enabled || s_usb_cobs_open || is_conn_establishing_or_up()) {
+  if (!s_stack_started || !s_cfg.ble_enabled || s_usb_cobs_open || s_parked_ble_asleep ||
+      is_conn_establishing_or_up()) {
     return;
   }
 #if defined(CONFIG_BT_NIMBLE_ENABLED) || defined(CONFIG_NIMBLE_ENABLED)
@@ -1053,6 +1071,10 @@ void gunkdong_ble_init() {
   s_peer_connected      = false;
   s_active_conn_handle  = NO_CONN;
   s_active_role         = ROLE_NONE;
+  s_cobs_peer_authed    = false;
+  s_pairing_tap_ms      = 0U;
+  s_last_bus_awake_ms   = nonzero_ms(millis());
+  s_parked_ble_asleep   = false;
   format_dongle_ble_name();
   // Sample VBAT once before BLE radio starts so 3s idle logs never trigger SAR_ADC/REGI2C locks during CONNECT_IND
   s_cached_idle_vbat_mv = gunkdong_peek_vbat_mv();
@@ -1094,13 +1116,30 @@ void gunkdong_ble_get_config(GdBleConfig &out_cfg) {
 }
 
 bool gunkdong_ble_set_config(const GdBleConfig &cfg, bool save_nvs, bool from_usb) {
-  (void)from_usb;
   const uint8_t clear_mode = cfg.clear_bonds;
   const bool want_bind = (cfg.require_bonding == GD_BLE_BIND_HOST_REQ);
 
-  // Commercial open mode: always accept handheld bind hints without locking out other devices
-  if (want_bind && cfg.passkey != 0U) {
-    s_bound_host_id = cfg.passkey;
+  if (!from_usb) {
+    if (!gunkdong_ble_cobs_peer_authorized()) {
+      if (want_bind && cfg.passkey != 0U && clear_mode == 0U &&
+          s_bound_host_id == 0U && is_ble_pairing_window_open()) {
+        gunkdong_ble_cobs_try_auth(cfg.passkey);
+      }
+      if (!gunkdong_ble_cobs_peer_authorized()) {
+        return false;
+      }
+    }
+    // Wireless BLE cannot unbind (clear_mode == 1) or hijack an already-bound handheld ID
+    if (clear_mode == 1U) {
+      return false;
+    }
+    if (want_bind && cfg.passkey != 0U && s_bound_host_id != 0U && cfg.passkey != s_bound_host_id) {
+      return false;
+    }
+  } else {
+    if (want_bind && cfg.passkey != 0U) {
+      s_bound_host_id = cfg.passkey;
+    }
   }
 
   const bool was_enabled = (s_cfg.ble_enabled != 0U);
@@ -1109,8 +1148,9 @@ bool gunkdong_ble_set_config(const GdBleConfig &cfg, bool save_nvs, bool from_us
   s_cfg.require_bonding = 0U;
   s_cfg.clear_bonds     = 0U;
 
-  if (clear_mode == 1U) {
-    s_bound_host_id = 0U;
+  if (clear_mode == 1U && from_usb) {
+    s_bound_host_id    = 0U;
+    s_cobs_peer_authed = false;
   } else if (clear_mode == 2U) {
     wipe_all_bonds();
     clear_elm_tx_ring();
@@ -1148,6 +1188,9 @@ void gunkdong_ble_factory_reset() {
   s_cfg.clear_bonds     = 0U;
   s_cfg.passkey         = 0U;
   s_bound_host_id       = 0U;
+  s_cobs_peer_authed    = false;
+  s_parked_ble_asleep   = false;
+  s_last_bus_awake_ms   = nonzero_ms(millis());
   s_off_at_ms           = 0U;
 
   wipe_all_bonds();
@@ -1193,12 +1236,46 @@ uint32_t gunkdong_ble_get_bound_host_id() {
 }
 
 bool gunkdong_ble_cobs_peer_authorized() {
-  return true; // Open commercial peripheral: any GunkDiag handheld or OBD2 app is authorized
+  if (s_usb_cobs_open || !gunkdong_is_usb_idle()) {
+    return true;
+  }
+  return is_link_connected() && (s_active_role == ROLE_COBS) && s_cobs_peer_authed;
 }
 
 void gunkdong_ble_cobs_try_auth(uint32_t host_bind_id) {
-  if (host_bind_id != 0U) {
+  if (host_bind_id == 0U) {
+    return;
+  }
+  // Physical USB-C cable is always trusted and updates/persists s_bound_host_id in NVS "gd_ble"
+  if (s_usb_cobs_open || !gunkdong_is_usb_idle()) {
+    if (s_bound_host_id != host_bind_id) {
+      s_bound_host_id = host_bind_id;
+      save_cfg_nvs();
+    }
+    return;
+  }
+  // Wireless BLE (ROLE_COBS): authorize ONLY if matching saved P4 ID, OR first-time bind inside 60s window
+  if (s_bound_host_id != 0U && host_bind_id == s_bound_host_id) {
+    s_cobs_peer_authed = true;
+    return;
+  }
+  if (s_bound_host_id == 0U && is_ble_pairing_window_open()) {
     s_bound_host_id = host_bind_id;
+    save_cfg_nvs();
+    s_cobs_peer_authed = true;
+  }
+}
+
+void gunkdong_ble_on_boot_button_tap() {
+  const uint32_t now_ms = nonzero_ms(millis());
+  s_pairing_tap_ms    = now_ms;
+  s_last_bus_awake_ms = now_ms;
+  if (s_parked_ble_asleep) {
+    s_parked_ble_asleep = false;
+    if (s_stack_started && s_cfg.ble_enabled != 0U && !s_usb_cobs_open && !is_link_connected()) {
+      s_rearm_adv_at_ms = 0U;
+      ensure_advertising_started();
+    }
   }
 }
 
@@ -1255,8 +1332,30 @@ void gunkdong_ble_elm_write(const uint8_t *data, size_t len) {
 }
 
 void gunkdong_ble_service(bool bus_awake, bool usb_host_active) {
-  (void)bus_awake;
   const uint32_t now_ms = millis();
+  const uint32_t nz_now = nonzero_ms(now_ms);
+  const bool link_up_pre = is_link_connected();
+
+  if (bus_awake) {
+    s_last_bus_awake_ms = nz_now;
+    if (s_parked_ble_asleep) {
+      s_parked_ble_asleep = false;
+      if (s_stack_started && s_cfg.ble_enabled != 0U && !usb_host_active && !link_up_pre) {
+        s_rearm_adv_at_ms = 0U;
+        ensure_advertising_started();
+      }
+    }
+  } else if (link_up_pre) {
+    // Keep 5-minute parked idle timer anchored while a BLE client is actively connected
+    s_last_bus_awake_ms = nz_now;
+  } else if (!s_parked_ble_asleep && s_last_bus_awake_ms != 0U &&
+             (uint32_t)(now_ms - s_last_bus_awake_ms) >= BLE_PARKED_SLEEP_MS) {
+    // 5 minutes of dead-silent CAN bus with no BLE connection -> auto-sleep BLE advertising
+    s_parked_ble_asleep = true;
+    s_rearm_adv_at_ms   = 0U;
+    s_force_fresh_adv   = false;
+    stop_advertising_if_needed();
+  }
 
   if (usb_host_active != s_usb_cobs_open) {
     s_usb_cobs_open = usb_host_active;
@@ -1337,6 +1436,12 @@ void gunkdong_ble_service(bool bus_awake, bool usb_host_active) {
 
   // 6. Strict 1-client-at-a-time advertising (also guard NimBLE's ~100 ms CONNECT_IND -> LL_VERSION_IND
   // pre-GAP_CONNECT window so we NEVER fire HCI adv commands during Connection Events #0..#2!)
+  if (s_parked_ble_asleep) {
+    s_ll_preconn_seen = false;
+    stop_advertising_if_needed();
+    gunkdong_led_set_ble_advertising(false);
+    return;
+  }
   if (usb_host_active || is_link_connected()) {
     s_ll_preconn_seen = false;
     return;

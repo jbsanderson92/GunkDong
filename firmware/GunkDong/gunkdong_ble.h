@@ -36,8 +36,9 @@ int8_t   gunkdong_ble_get_rssi();
 
 // 1-to-1 handheld lifetime binding (bound_host_id persisted in "gd_ble" NVS)
 uint32_t gunkdong_ble_get_bound_host_id();
-bool     gunkdong_ble_cobs_peer_authorized();  // unbound, or BLE COBS client authenticated
+bool     gunkdong_ble_cobs_peer_authorized();  // true on USB-C, or authenticated BLE COBS peer
 void     gunkdong_ble_cobs_try_auth(uint32_t host_bind_id);
+void     gunkdong_ble_on_boot_button_tap();    // < 400 ms GPIO9 tap: 60s pairing window + wake BLE
 
 int      gunkdong_ble_cobs_available();
 int      gunkdong_ble_cobs_read();
