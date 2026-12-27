@@ -15,6 +15,16 @@
 > - **Windows Companion App (`GunkDongleStudio.exe`) & 32-Bit SAE J2534 Driver (`GunkDongleJ2534.dll`):** **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)**
 > - **Upcoming `GunkDiag™` Handheld:** `Gunk Dongle v2.0` already includes native wire compatibility for the upcoming **`GunkDiag™` Handheld**, an *upcoming, currently unreleased standalone touchscreen diagnostic handheld* in private development. Only **Gunk Dongle v2.0** and **Gunk Dongle Studio v2.0** are part of this public release.
 
+> [!TIP]
+> **1-Click Firmware Update (`.bin` + `GunkDongleStudio.exe`)**
+> - **[`firmware/bin/GunkDongle_v2.0.0_Update.bin`](firmware/bin/GunkDongle_v2.0.0_Update.bin)** — *Standard `0x10000` firmware update via `GunkDongleStudio.exe` (preserves your saved LED & vehicle settings)*
+> - **[`firmware/bin/GunkDongle_v2.0.0_FullFlash_0x0.bin`](firmware/bin/GunkDongle_v2.0.0_FullFlash_0x0.bin)** — *Full `0x00000` 4 MB factory flash image for brand-new blank ESP32-C6 SuperMini boards*  
+>   *(Checksums: [`firmware/bin/SHA256SUMS.txt`](firmware/bin/SHA256SUMS.txt))*
+> - **Windows Updater App:** Download **[`GunkDongleStudio.exe`](https://github.com/jbsanderson92/GunkDongleStudio/releases/latest)** from **[`jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)**
+>   1. Plug `Gunk Dongle` into your Windows 10/11 PC over USB-C *(unplugged from car 12 V)* and open **`GunkDongleStudio.exe`**.
+>   2. Click **`[ 3. DRIVERS & FIRMWARE ]`** at the top.
+>   3. Click **`UPDATE DONGLE FIRMWARE (.BIN)...`** and select either `.bin` file above *(Studio inspects the binary header bytes to auto-detect `0x10000` vs `0x00000` automatically)*.
+
 ---
 
 <!-- GUNKDONG-PAYPAL-START -->
@@ -49,6 +59,13 @@ You can build **GunkDong** yourself for free using the open pinout and firmware 
 | <img src="docs/images/dongle-frontside.jpg" alt="GunkDong frontside" width="380" /> | <img src="docs/images/dongle-backside.jpg" alt="GunkDong backside" width="380" /> |
 | **Internal ESP32-C6 + I-Bus / P-Bus Board** | **Internal J1962M OBD-II Pin Wiring** |
 | <img src="docs/images/dongle-board.jpg" alt="GunkDong internal circuit board" width="380" /> | <img src="docs/images/dongle-obd2-inside.jpg" alt="GunkDong internal OBD-II connector view" width="380" /> |
+
+### Live Wireless BLE 4.0+ / 5.0 Operation (When Unplugged from USB-C)
+
+| Native Wireless COBS Link (`BLE -31 dBm`) | Open BLE 4.0+ Generic ELM327 (`Android Car Scanner`) |
+| :---: | :---: |
+| <img src="docs/images/handheld-ble-connected.jpg" alt="Gunk Dongle glowing blue linked wirelessly over BLE (-31 dBm) to the upcoming GunkDiag Handheld" width="410" /> | <img src="docs/images/mobile-car-scanner-ble.jpg" alt="Android Car Scanner connected over open BLE 4.0+ Generic ELM327 on ISO 15765-4 CAN 500 kbaud" width="320" /> |
+| *Wireless native COBS link (`BLE -31 dBm`) with the **GunkDiag™ Handheld** (upcoming standalone touchscreen companion — currently in private development / not yet released).* | *Open BLE 4.0+ Generic ELM327 mode connected in **Car Scanner** on Android (`ISO 15765-4 CAN 11-bit, 500 kbaud`). **Reminder:** Bluetooth is for generic ELM327 OBD-II telemetry & DTCs only — do **not** flash ECUs over Bluetooth.* |
 <!-- GUNKDONG-GALLERY-END -->
 
 ---

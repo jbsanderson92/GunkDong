@@ -6,6 +6,8 @@ build/
 .pio/
 *.bin
 *.BIN
+!firmware/bin/*.bin
+!firmware/bin/SHA256SUMS.txt
 !releases/*.bin
 !dist/**/*.bin
 *.gbf

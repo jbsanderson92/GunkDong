@@ -5,6 +5,7 @@
 **License:** [`PolyForm Noncommercial License 1.0.0`](https://polyformproject.org/licenses/noncommercial/1.0.0/) (Firmware & Software) / `CC BY-NC-SA 4.0` (Hardware Pinout & Schematics)
 
 - **Hardware & ESP32-C6 Firmware Repo:** [`https://github.com/jbsanderson92/GunkDong`](https://github.com/jbsanderson92/GunkDong)
+  - Direct `.bin` Firmware Downloads: `firmware/bin/GunkDongle_v2.0.0_Update.bin` (`0x10000` app update, keeps saved settings) & `firmware/bin/GunkDongle_v2.0.0_FullFlash_0x0.bin` (`0x00000` 4 MB blank-board factory flash)
 - **Windows Companion App & 32-Bit J2534 Driver Repo:** [`https://github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)
 
 > **Note on the GunkDiag™ Handheld:** `Gunk Dongle v2.0.0` includes native USB-C OTG and BLE 5.0 wire compatibility for the upcoming **GunkDiag™ Handheld**, which is currently unreleased and in private development. This public v2.0.0 release covers **Gunk Dongle** (ESP32-C6 hardware/firmware) and **Gunk Dongle Studio** (Windows companion app + 32-bit SAE J2534 driver).
