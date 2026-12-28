@@ -146,6 +146,8 @@ enum GunkCobsCmd : uint8_t {
   GD_CMD_BLE_SET_CFG        = 0x1C,
   GD_CMD_CABLE_BENCH_PING   = 0x1D,
   GD_CMD_CABLE_BENCH_STREAM = 0x1E,
+  GD_CMD_VBAT_GET_CAL       = 0x1F,
+  GD_CMD_VBAT_SET_CAL       = 0x0F,
 
   // Synchronous Responses (GunkDong -> Host)
   GD_RSP_PONG               = 0x81,
@@ -159,6 +161,7 @@ enum GunkCobsCmd : uint8_t {
   GD_RSP_BLE_CFG            = 0x9B,
   GD_RSP_CABLE_BENCH_PING   = 0x9D,
   GD_RSP_CABLE_BENCH_STREAM = 0x9E,
+  GD_RSP_VBAT_CAL           = 0x9F,
 
   // Asynchronous Bus Events (GunkDong -> Host)
   GD_EVT_RAW_CAN_RX         = 0xE5,
@@ -503,6 +506,7 @@ enum GdJ2534RpcOp : uint8_t {
   J2534_OP_SET_PROG_VOLTAGE   = 0x0B,
   J2534_OP_READ_VERSION       = 0x0C,
   J2534_OP_IOCTL              = 0x0D,
+  J2534_EVT_RX_MSG            = 0xE5, // Async C6 -> Host RX frame: [uint32_t channel_id][GdJ2534WireMsg][data...]
 };
 
 struct GdJ2534Hdr {
@@ -560,6 +564,16 @@ struct GdJ2534IoctlReq {
   uint32_t param_val;
   uint8_t  extra[32];            // Used by FIVE_BAUD_INIT / FAST_INIT
   uint16_t extra_len;
+};
+
+// v2.1.0 Persisted GPIO0 VBAT Divider Calibration & Live ADC Snapshot
+struct GdVbatCalConfig {
+  uint32_t ratio_milli;          // Default 15667 (220k/15k = 15.667x); range 2000..50000
+  uint16_t diode_offset_mv;      // Default 0 (0..600 mV post-Schottky drop trim)
+  uint16_t raw_adc_mv;           // Read-only live GPIO0 middle-24 averaged mV
+  uint16_t calc_vbat_mv;         // Read-only live computed physical VBAT mV (0 on USB bench)
+  uint8_t  atten_db_code;        // Read-only active attenuation: 0=2.5dB, 1=6dB, 2=11dB
+  uint8_t  reserved;
 };
 
 #pragma pack(pop)

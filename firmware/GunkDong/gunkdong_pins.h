@@ -11,9 +11,9 @@
 #include <stdint.h>
 
 #define GUNKDONG_FW_MAJOR        2
-#define GUNKDONG_FW_MINOR        0
-#define GUNKDONG_FW_PATCH        1
-#define GUNKDONG_FW_VERSION_STR  "2.0.1"
+#define GUNKDONG_FW_MINOR        1
+#define GUNKDONG_FW_PATCH        0
+#define GUNKDONG_FW_VERSION_STR  "2.1.0"
 #define GUNKDONG_HW_REV          0x20
 
 // ============================================================================
@@ -41,12 +41,20 @@ static constexpr uint32_t IBUS_HISPEED_BITRATE = 83333UL;
 static constexpr int PIN_SWCAN_M0     = 2;
 static constexpr int PIN_SWCAN_M1     = 3;
 
-// Optional VBAT Analog Sense (100k / 22k divider from OBD Pin 16 +12V).
-// Gracefully falls back to digital CAN battery telemetry or 0 mV if unpopulated.
-static constexpr int PIN_VBAT_ADC     = 0;
-static constexpr uint32_t VBAT_DIV_R_TOP_OHM = 100000UL;
-static constexpr uint32_t VBAT_DIV_R_BOT_OHM = 22000UL;
-static constexpr uint32_t VBAT_ADC_MIN_VALID_MV = 550UL; // ~3.05V VBAT threshold
+// Official Standard VBAT Analog Sense (Capless 220k / 15k divider from OBD Pin 16 +12V -> GPIO0).
+// - GPIO0 = ADC1_CH0 (left-edge pad "0" on ESP32-C6 SuperMini, 3rd pin below TX/RX).
+// - Default BOM: R1 = 220 kOhm (+12V -> GPIO0), R2 = 15 kOhm (GPIO0 -> GND), no external capacitor needed.
+// - Ratio = (220 + 15) / 15 = 15.667x (15667 milli-ratio, auto-selects ADC_2_5db 0-1300 mV range).
+// - Alternate resistor pairs (220k/18k, 220k/10k, 200k/10k, 150k/10k, 100k/10k, legacy 100k/22k)
+//   and optional post-Schottky diode drop offset (0..600 mV) are configurable in C6 NVS via Page 3.
+// - WARNING: NEVER connect +12V or the divider to the round underside B+/B- LiPo battery charger pads!
+// - Honest hardware reporting: returns 0 mV on an unpowered USB-only bench (NO fake 12.6V fallback).
+static constexpr int      PIN_VBAT_ADC                 = 0;
+static constexpr uint32_t VBAT_DIV_R_TOP_OHM           = 220000UL;
+static constexpr uint32_t VBAT_DIV_R_BOT_OHM           = 15000UL;
+static constexpr uint32_t VBAT_DEFAULT_RATIO_MILLI     = 15667UL; // (220k + 15k) / 15k * 1000
+static constexpr uint16_t VBAT_DEFAULT_DIODE_OFFSET_MV = 0U;      // 0..600 mV post-diode trim
+static constexpr uint32_t VBAT_ADC_MIN_VALID_MV        = 120UL;   // < 120 mV on GPIO0 => 0 mV (USB bench)
 
 // Onboard WS2812 RGB Status LED (driven via built-in rgbLedWrite())
 static constexpr int PIN_STATUS_RGB   = 8;

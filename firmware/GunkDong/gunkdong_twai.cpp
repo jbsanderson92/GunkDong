@@ -8,8 +8,11 @@
 #include "gunkdong_pins.h"
 #include "gunkdong_led.h"
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
+#include "esp32-hal-adc.h"
 #include "esp_timer.h"
 #include "soc/twai_struct.h"
+#include <Preferences.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <string.h>
@@ -67,6 +70,171 @@ volatile uint32_t s_twai_err_isr_cnt = 0;
 
 volatile uint16_t s_can_snoop_vbat_mv = 0;
 volatile uint32_t s_can_snoop_ms      = 0;
+
+// v2.1.0 Persisted Capless GPIO0 VBAT Calibration (Default: 220k / 15k = 15667 milli-ratio, 0 mV offset)
+static constexpr uint32_t kVbatNvsMagic     = 0x47564231UL; // 'GVB1'
+static constexpr uint32_t kVbatRatioMin     = 2000UL;
+static constexpr uint32_t kVbatRatioMax     = 50000UL;
+static constexpr uint16_t kVbatDiodeMaxMv   = 600U;
+
+struct PersistedVbatCalNvs {
+  uint32_t magic;
+  uint32_t ratio_milli;
+  uint16_t diode_offset_mv;
+  uint16_t crc16;
+};
+
+uint32_t          s_vbat_ratio_milli     = VBAT_DEFAULT_RATIO_MILLI;
+uint16_t          s_vbat_diode_offset_mv = VBAT_DEFAULT_DIODE_OFFSET_MV;
+adc_attenuation_t s_vbat_applied_atten   = (adc_attenuation_t)0xFF;
+
+adc_attenuation_t pick_vbat_attenuation(uint32_t ratio_milli, uint8_t *out_code = nullptr) {
+  if (ratio_milli >= 15000UL) {
+    if (out_code != nullptr) *out_code = 0U; // 2.5 dB (0-1300 mV)
+    return ADC_2_5db;
+  }
+  if (ratio_milli >= 10000UL) {
+    if (out_code != nullptr) *out_code = 1U; // 6 dB (0-1900 mV)
+    return ADC_6db;
+  }
+  if (out_code != nullptr) *out_code = 2U;   // 11 dB (0-3100 mV)
+  return ADC_11db;
+}
+
+void apply_vbat_adc_attenuation(bool force_apply = false) {
+  const adc_attenuation_t want = pick_vbat_attenuation(s_vbat_ratio_milli, nullptr);
+  if (force_apply || s_vbat_applied_atten != want) {
+    analogSetAttenuation(want);
+    s_vbat_applied_atten = want;
+  }
+  (void)gpio_pullup_dis((gpio_num_t)PIN_VBAT_ADC);
+  (void)rtc_gpio_pullup_dis((gpio_num_t)PIN_VBAT_ADC);
+}
+
+void save_vbat_cal_nvs() {
+  PersistedVbatCalNvs rec{};
+  rec.magic           = kVbatNvsMagic;
+  rec.ratio_milli     = s_vbat_ratio_milli;
+  rec.diode_offset_mv = s_vbat_diode_offset_mv;
+  rec.crc16           = gunkdong_crc16_ccitt(reinterpret_cast<const uint8_t *>(&rec),
+                                             offsetof(PersistedVbatCalNvs, crc16));
+  Preferences prefs;
+  if (prefs.begin("gd_vbat", false)) {
+    prefs.putBytes("cal", &rec, sizeof(rec));
+    prefs.end();
+  }
+}
+
+void load_vbat_cal_nvs() {
+  s_vbat_ratio_milli     = VBAT_DEFAULT_RATIO_MILLI;
+  s_vbat_diode_offset_mv = VBAT_DEFAULT_DIODE_OFFSET_MV;
+  Preferences prefs;
+  if (prefs.begin("gd_vbat", true)) {
+    PersistedVbatCalNvs rec{};
+    const size_t got = prefs.getBytes("cal", &rec, sizeof(rec));
+    prefs.end();
+    if (got == sizeof(rec) && rec.magic == kVbatNvsMagic) {
+      const uint16_t crc = gunkdong_crc16_ccitt(reinterpret_cast<const uint8_t *>(&rec),
+                                                offsetof(PersistedVbatCalNvs, crc16));
+      if (crc == rec.crc16 &&
+          rec.ratio_milli >= kVbatRatioMin && rec.ratio_milli <= kVbatRatioMax &&
+          rec.diode_offset_mv <= kVbatDiodeMaxMv) {
+        s_vbat_ratio_milli     = rec.ratio_milli;
+        s_vbat_diode_offset_mv = rec.diode_offset_mv;
+      }
+    }
+  }
+}
+
+// Capless GPIO0 multisampler:
+//   1. Keeps ADC_ONESHOT attached on GPIO0 (no per-read pinMode teardown) with all internal pull-ups off.
+//   2. Brief 30 us internal ~45 kOhm LP_IO/GPIO pull-down impedance check discharges & detects an
+//      unpopulated floating GPIO0 pad (collapses to < 45 mV or < 35% of open voltage), whereas any
+//      real VBAT divider (220k/15k R_th = 14.0 kOhm .. 100k/22k R_th = 18.0 kOhm) holds >= 60%.
+//   3. Releases pull-down + waits 120 us (> 500x RC for 220k/15k) for unloaded high-Z settling.
+//   4. 1 dummy analogReadMilliVolts(0) pre-charge read, then 32 rapid reads (~100 us apart),
+//      sorted, middle 24 averaged.
+uint16_t sample_gpio0_capless_mv() {
+  apply_vbat_adc_attenuation(false);
+
+  const gpio_num_t adc_gpio = (gpio_num_t)PIN_VBAT_ADC;
+  (void)gpio_pullup_dis(adc_gpio);
+  (void)rtc_gpio_pullup_dis(adc_gpio);
+
+  // Ensure ADC_ONESHOT & LP_IO analog mux own GPIO0 before pulsing the LP_IO pull-down
+  (void)analogReadMilliVolts(PIN_VBAT_ADC);
+
+  (void)gpio_pulldown_en(adc_gpio);
+  (void)rtc_gpio_pulldown_en(adc_gpio);
+  delayMicroseconds(35);
+  const uint32_t pd_mv = (uint32_t)analogReadMilliVolts(PIN_VBAT_ADC);
+  (void)rtc_gpio_pulldown_dis(adc_gpio);
+  (void)gpio_pulldown_dis(adc_gpio);
+  delayMicroseconds(120);
+
+  (void)analogReadMilliVolts(PIN_VBAT_ADC); // 1 dummy pre-charge read (unloaded high-Z)
+
+  uint16_t samples[32];
+  for (uint8_t i = 0; i < 32U; ++i) {
+    if (i != 0U) {
+      delayMicroseconds(100);
+    }
+    const uint32_t v = (uint32_t)analogReadMilliVolts(PIN_VBAT_ADC);
+    samples[i] = (v > 65535UL) ? 65535U : (uint16_t)v;
+  }
+
+  // Insertion sort 32 samples and average the middle 24 (indices 4..27)
+  for (uint8_t i = 1U; i < 32U; ++i) {
+    const uint16_t key = samples[i];
+    int8_t j = (int8_t)i - 1;
+    while (j >= 0 && samples[j] > key) {
+      samples[j + 1] = samples[j];
+      --j;
+    }
+    samples[j + 1] = key;
+  }
+
+  uint32_t sum_mid24 = 0UL;
+  for (uint8_t i = 4U; i < 28U; ++i) {
+    sum_mid24 += (uint32_t)samples[i];
+  }
+  const uint16_t adc_mv = (uint16_t)((sum_mid24 + 12UL) / 24UL);
+
+  if (adc_mv < VBAT_ADC_MIN_VALID_MV) {
+    return adc_mv;
+  }
+  // High-impedance floating pad rejection: if internal ~45k pull-down collapsed GPIO0 below
+  // 45 mV or below 35% of open-circuit voltage (R_source > 85 kOhm), no VBAT divider is driving it.
+  if (pd_mv < 45UL || (pd_mv * 100UL) < ((uint32_t)adc_mv * 35UL)) {
+    return (pd_mv < VBAT_ADC_MIN_VALID_MV) ? (uint16_t)pd_mv : 0U;
+  }
+
+  // 3.3V VDD-rail saturation check: if the active attenuation clipped at full scale
+  // (>= 1380 mV @ 2.5dB, >= 2050 mV @ 6dB, or >= 3200 mV @ 11dB), verify at ADC_11db whether
+  // GPIO0 is hard-strapped/pulled to the 3.3V rail (raw >= 4090 / >= 3200 mV => 0 mV unpopulated)
+  // vs a legitimate >20V input that merely exceeded the 2.5dB/6dB window.
+  const adc_attenuation_t cur_atten = s_vbat_applied_atten;
+  const bool clipped = (cur_atten == ADC_2_5db && adc_mv >= 1380U) ||
+                       (cur_atten == ADC_6db   && adc_mv >= 2050U) ||
+                       (adc_mv >= 3200U);
+  if (clipped) {
+    if (cur_atten != ADC_11db) {
+      analogSetAttenuation(ADC_11db);
+      (void)analogReadMilliVolts(PIN_VBAT_ADC);
+    }
+    const uint16_t raw11 = analogRead(PIN_VBAT_ADC);
+    const uint32_t mv11  = (uint32_t)analogReadMilliVolts(PIN_VBAT_ADC);
+    if (cur_atten != ADC_11db) {
+      analogSetAttenuation(cur_atten);
+      (void)analogReadMilliVolts(PIN_VBAT_ADC);
+    }
+    if (raw11 >= 4090U || mv11 >= 3200UL) {
+      return 0U;
+    }
+    return (mv11 > 65535UL) ? 65535U : (uint16_t)mv11;
+  }
+  return adc_mv;
+}
 
 inline void rx_ring_push_isr(const GunkCanMsg &m) {
   const uint16_t head = s_rx_head;
@@ -309,9 +477,15 @@ bool gunkdong_twai_init() {
   pinMode(PIN_SWCAN_M1, OUTPUT);
   apply_swcan_pins(SWCAN_MODE_NORMAL_33K);
 
-  // Configure optional VBAT ADC input
-  pinMode(PIN_VBAT_ADC, INPUT);
+  // Configure official capless GPIO0 VBAT ADC input + persisted NVS calibration & auto-attenuation
+  load_vbat_cal_nvs();
   analogReadResolution(12);
+  apply_vbat_adc_attenuation(true);
+  (void)analogReadMilliVolts(PIN_VBAT_ADC);
+  (void)gpio_pullup_dis((gpio_num_t)PIN_VBAT_ADC);
+  (void)rtc_gpio_pullup_dis((gpio_num_t)PIN_VBAT_ADC);
+  (void)rtc_gpio_pulldown_dis((gpio_num_t)PIN_VBAT_ADC);
+  (void)gpio_pulldown_dis((gpio_num_t)PIN_VBAT_ADC);
 
   SemaphoreHandle_t prev_mtx[CAN_BUS_COUNT] = {s_bus[0].mtx, s_bus[1].mtx};
   memset(s_bus, 0, sizeof(s_bus));
@@ -720,27 +894,27 @@ bool gunkdong_swcan_hvwu_pulse(uint32_t wake_id, uint16_t pulse_ms, uint16_t set
   return tx_ok;
 }
 
-uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
-  // Brief 30 us internal pull-down discharges any unpopulated floating GPIO0 trace
-  // capacitance (~10 pF -> <1 us RC) to 0 mV without disturbing a real 100k/22k divider.
-  pinMode(PIN_VBAT_ADC, INPUT_PULLDOWN);
-  delayMicroseconds(30);
-  pinMode(PIN_VBAT_ADC, INPUT);
-  delayMicroseconds(120);
-
-  uint32_t sum_mv = 0;
-  for (uint8_t i = 0; i < 4; ++i) {
-    sum_mv += (uint32_t)analogReadMilliVolts(PIN_VBAT_ADC);
+uint16_t gunkdong_read_vbat_adc_only_mv(uint16_t *out_raw_adc_mv) {
+  const uint16_t adc_mv = sample_gpio0_capless_mv();
+  if (out_raw_adc_mv != nullptr) {
+    *out_raw_adc_mv = adc_mv;
   }
-  const uint32_t pin_mv = sum_mv / 4U;
+  if (adc_mv < VBAT_ADC_MIN_VALID_MV) {
+    return 0U;
+  }
+  const uint32_t vbat_mv = ((uint32_t)adc_mv * s_vbat_ratio_milli) / 1000UL +
+                           (uint32_t)s_vbat_diode_offset_mv;
+  return (vbat_mv > 65535UL) ? 65535U : (uint16_t)vbat_mv;
+}
 
-  if (pin_mv >= VBAT_ADC_MIN_VALID_MV) {
+uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
+  uint16_t raw_adc_mv = 0U;
+  const uint16_t phys_mv = gunkdong_read_vbat_adc_only_mv(&raw_adc_mv);
+  if (raw_adc_mv >= VBAT_ADC_MIN_VALID_MV && phys_mv > 0U) {
     if (out_adc_populated != nullptr) {
       *out_adc_populated = true;
     }
-    const uint32_t total_r = VBAT_DIV_R_TOP_OHM + VBAT_DIV_R_BOT_OHM;
-    const uint32_t vbat_mv = (pin_mv * total_r + (VBAT_DIV_R_BOT_OHM / 2U)) / VBAT_DIV_R_BOT_OHM;
-    return (vbat_mv > 65535UL) ? 65535U : (uint16_t)vbat_mv;
+    return phys_mv;
   }
 
   if (out_adc_populated != nullptr) {
@@ -782,19 +956,42 @@ uint32_t gunkdong_twai_get_err_isr_count() {
 }
 
 uint16_t gunkdong_peek_vbat_mv() {
-  pinMode(PIN_VBAT_ADC, INPUT_PULLDOWN);
-  delayMicroseconds(15);
-  pinMode(PIN_VBAT_ADC, INPUT);
-  delayMicroseconds(35);
-  const uint32_t pin_mv = (uint32_t)analogReadMilliVolts(PIN_VBAT_ADC);
-  if (pin_mv >= VBAT_ADC_MIN_VALID_MV) {
-    const uint32_t total_r = VBAT_DIV_R_TOP_OHM + VBAT_DIV_R_BOT_OHM;
-    const uint32_t vbat_mv = (pin_mv * total_r + (VBAT_DIV_R_BOT_OHM / 2U)) / VBAT_DIV_R_BOT_OHM;
-    return (vbat_mv > 65535UL) ? 65535U : (uint16_t)vbat_mv;
+  return gunkdong_read_vbat_mv(nullptr);
+}
+
+void gunkdong_vbat_get_cal(GdVbatCalConfig &out_cal) {
+  memset(&out_cal, 0, sizeof(out_cal));
+  out_cal.ratio_milli     = s_vbat_ratio_milli;
+  out_cal.diode_offset_mv = s_vbat_diode_offset_mv;
+  uint8_t atten_code      = 0U;
+  (void)pick_vbat_attenuation(s_vbat_ratio_milli, &atten_code);
+  out_cal.atten_db_code   = atten_code;
+  uint16_t raw_mv         = 0U;
+  out_cal.calc_vbat_mv    = gunkdong_read_vbat_adc_only_mv(&raw_mv);
+  out_cal.raw_adc_mv      = raw_mv;
+}
+
+bool gunkdong_vbat_set_cal(uint32_t ratio_milli, uint16_t diode_offset_mv, bool persist_nvs) {
+  if (ratio_milli == 0UL) {
+    ratio_milli     = VBAT_DEFAULT_RATIO_MILLI;
+    diode_offset_mv = VBAT_DEFAULT_DIODE_OFFSET_MV;
   }
-  if (s_can_snoop_vbat_mv != 0U && s_can_snoop_ms != 0U &&
-      (uint32_t)(millis() - s_can_snoop_ms) <= VBAT_CAN_FRESH_MAX_MS) {
-    return s_can_snoop_vbat_mv;
+  if (ratio_milli < kVbatRatioMin || ratio_milli > kVbatRatioMax ||
+      diode_offset_mv > kVbatDiodeMaxMv) {
+    return false;
   }
-  return 0U;
+  s_vbat_ratio_milli     = ratio_milli;
+  s_vbat_diode_offset_mv = diode_offset_mv;
+  apply_vbat_adc_attenuation(true);
+  if (persist_nvs) {
+    save_vbat_cal_nvs();
+  }
+  return true;
+}
+
+void gunkdong_vbat_factory_reset() {
+  s_vbat_ratio_milli     = VBAT_DEFAULT_RATIO_MILLI;
+  s_vbat_diode_offset_mv = VBAT_DEFAULT_DIODE_OFFSET_MV;
+  apply_vbat_adc_attenuation(true);
+  save_vbat_cal_nvs();
 }

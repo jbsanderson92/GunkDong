@@ -1,7 +1,7 @@
-# Gunk Dongle™ & Gunk Dongle Studio™ — Release Notes (`v2.0.1` — *"Roffe Bandaid"*)
+# Gunk Dongle™ & Gunk Dongle Studio™ — Release Notes (`v2.0.1` — *"Bandaid Update"*)
 
 **Release Date:** December 2026  
-**Patch Codename:** **"Roffe Bandaid"**  
+**Patch Codename:** **"Bandaid Update"**  
 **Author:** John Benjamin Sanderson / Sanderson Tech LLC  
 **License:** [`PolyForm Noncommercial License 1.0.0`](https://polyformproject.org/licenses/noncommercial/1.0.0/) (Firmware & Software) / `CC BY-NC-SA 4.0` (Hardware Pinout & Schematics)
 
@@ -16,7 +16,7 @@
 
 ---
 
-## What's Fixed in `v2.0.1` (*"Roffe Bandaid"*)
+## What's Fixed in `v2.0.1` (*"Bandaid Update"*)
 
 ### 1. Truthful CAN & ISO 15765 (`ISO-TP`) TX Error Propagation (ESP32-C6 Firmware)
 - **Real Hardware CAN ACK & Controller Status Verification (`gunkdong_twai.*`):**

@@ -156,6 +156,7 @@ void service_factory_reset_button() {
   gunkdong_autonomous_factory_reset();
   gunkdong_led_factory_reset();
   gunkdong_ble_factory_reset();
+  gunkdong_vbat_factory_reset();
 
   // CRITICAL STRAPPING-PIN REBOOT GUARD:
   // GPIO9 is the ESP32-C6 ROM Download Mode strapping pin! NEVER call ESP.restart() while GPIO9

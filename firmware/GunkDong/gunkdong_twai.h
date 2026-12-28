@@ -12,6 +12,7 @@
 
 #include <Arduino.h>
 #include <stdint.h>
+#include "gunkdong_cobs_proto.h"
 
 #if __has_include("esp_twai_onchip.h")
   #include "esp_twai.h"
@@ -84,3 +85,7 @@ bool      gunkdong_swcan_hvwu_pulse(uint32_t wake_id = 0x100,
                                     uint16_t settle_ms = 150);
 
 uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated = nullptr);
+uint16_t gunkdong_read_vbat_adc_only_mv(uint16_t *out_raw_adc_mv = nullptr);
+void     gunkdong_vbat_get_cal(GdVbatCalConfig &out_cal);
+bool     gunkdong_vbat_set_cal(uint32_t ratio_milli, uint16_t diode_offset_mv, bool persist_nvs = true);
+void     gunkdong_vbat_factory_reset();

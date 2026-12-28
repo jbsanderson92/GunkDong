@@ -1,4 +1,4 @@
-# GunkDong™ v1.0 — Complete Hardware Pinout & Wiring Guide
+# GunkDong™ v2.1.0 — Complete Hardware Pinout & Wiring Guide
 
 **Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC. All Commercial Rights Reserved.**  
 **Hardware Documentation License:** [`CC BY-NC-SA 4.0`](LICENSE.md) | **Firmware License:** [`PolyForm Noncommercial License 1.0.0`](LICENSE.md)
@@ -18,7 +18,7 @@ All GPIO assignments are locked in [`firmware/GunkDong/gunkdong_pins.h`](firmwar
 | **SW-CAN Mode `M0`** | `PIN_SWCAN_M0` | `GPIO2` | `TH8056KDC` `Pin 2 (MODE0)` | Mode / `83.333 kbps` HS control | **Core (Required)** |
 | **SW-CAN Mode `M1`** | `PIN_SWCAN_M1` | `GPIO3` | `TH8056KDC` `Pin 3 (MODE1)` | Mode / `12 V` HVWU wake pulse | **Core (Required)** |
 | **Status RGB LED** | `PIN_STATUS_RGB` | `GPIO8` | Onboard `WS2812` via built-in `rgbLedWrite()` | Visual bus/link status LED | **Core (Onboard)** |
-| **Battery Sense ADC** | `PIN_VBAT_ADC` | `GPIO0` | `100 kΩ` (to protected `+12 V`) / `22 kΩ` (to `GND`) divider | `Pin 16` (`+12 V`) | *Optional (Graceful Fallback)* |
+| **Battery Sense ADC** | `PIN_VBAT_ADC` | `GPIO0` | Official capless **`220 kΩ` / `15 kΩ`** divider (`15.67x`, `ADC_2_5db`; alt presets in NVS) | `Pin 16` (`+12 V`) | **Recommended (`READ_VBATT`)** |
 | **Shared K-Line `TXD`** | `PIN_KLINE_TX` | `GPIO16` | Wired to `Pin 4 (TXD)` of **both** `TLIN1027DRQ1` ICs | `Pin 7` & `Pin 8` (via active `EN`) | *Optional (Saab 9-5 / OG 9-3)* |
 | **OBD Pin 7 K-Line `RXD`** | `PIN_KLINE7_RX` | `GPIO17` | `TLIN1027DRQ1 #1` `Pin 1 (RXD)` + **`4.7 kΩ` pull-up to `3V3`** | `Pin 7` (`ISO 9141-2 / KWP2000`) | *Optional (Saab 9-5 / OG 9-3)* |
 | **OBD Pin 7 K-Line `EN`** | `PIN_KLINE7_EN` | `GPIO1` | `TLIN1027DRQ1 #1` `Pin 2 (EN)` (active-HIGH, boot-LOW) | `Pin 7` transceiver enable | *Optional (Saab 9-5 / OG 9-3)* |
@@ -88,13 +88,31 @@ To power a connected **`GunkDiag™`** touchscreen handheld (`ES3C35P` or `Waves
 If you are building `GunkDong` for **Windows PC / Laptop use** (`TrionicCANFlasher`, `T8Suite`, `T7Suite`, `SavvyCAN`, `FORScan`, J2534) — or want safe dual-use:
 - **Dedicated Laptop Build:** **Omit the `12 V` → `5 V` buck converter completely.** Leave the `ESP32-C6` `5V` pin unconnected so the ESP32-C6 and `VP230` draw power solely from your laptop's USB-C cable. **Keep OBD-II `Pin 16` (`+12 V`) wired through the reverse-blocking diode to `TH8056KDC Pin 7 (VBAT)`** (and to the optional `TLIN1027DRQ1 Pin 7 VSUP` / `510 Ω` pull-ups if building K-Line), and tie OBD-II `Pins 4 + 5` to common `GND`.
 - **Dual-Use Handheld + Laptop Build:** Insert an **SPDT isolation switch (`HANDHELD` / `PC`)** in series between the `5 V` buck output and `ESP32-C6 5V` (`OPEN` in `PC` mode).
-- **Zero Firmware Changes Needed:** Both power options run the **exact same `releases/gunkdong_c6_v1.0.bin` firmware**!
+- **Zero Firmware Changes Needed:** Both power options run the **exact same `GunkDongle_v2.1.0_Update.bin` firmware**!
 
 ---
 
-### D. Optional `VBAT` Analog Sense (`GPIO0`) & Onboard `WS2812` RGB Status LED (`GPIO8`)
+### D. Official `GPIO0` `220 kΩ / 15 kΩ` `VBAT` Analog Sense Standard & Onboard `WS2812` RGB Status LED (`GPIO8`)
 
-- **`GPIO0` Battery Divider (`100 kΩ / 22 kΩ` — Populate for J2534 `READ_VBATT` Interlocks):** Connect `100 kΩ` from `+12V_PROT` (`OBD Pin 16`) to `GPIO0` and `22 kΩ` from `GPIO0` to `GND` (`12.6 V` → `2.27 V` at `GPIO0`). Populate this divider if using J2534 software that checks `READ_VBATT` voltage interlocks. If left unpopulated (or on USB desk power with no live CAN battery frame within `1.5 s`), `v2.0.1` honestly reports `0 mV` (`0.00 V`).
+- **Official `GPIO0` Capless Battery Divider (`220 kΩ` Top + `15 kΩ` Bottom = `15.667x`, `ADC_2_5db`):**
+  - Wire **`R1 = 220 kΩ`** from `+12V_PROT` (**OBD `Pin 16`**) to **`GPIO0`** (`ADC1_CH0`, left-edge pad labeled **`0`** on the ESP32-C6 SuperMini, 3rd pad below `TX`/`RX`) and **`R2 = 15 kΩ`** from **`GPIO0`** to **`GND`** (capless — no external filter capacitor required).
+  - **Strict Hardware Honesty:** Firmware performs 1 dummy pre-charge read + 32 rapid reads (`~100 µs` apart), sorts and averages the middle 24 samples, and reports **`0 mV` (`0.00 V`)** honestly on an unpowered USB bench (`< 120 mV` at `GPIO0`) and real battery voltage in the vehicle — **NO fake `12.6 V` fallback**.
+  - **NVS Calibration & Alternate Resistor Presets (Configurable on Page 3 of `GunkDongleStudio.exe`):**
+
+| Preset Name | `R1` (`+12V` → `GPIO0`) | `R2` (`GPIO0` → `GND`) | Ratio (`vbat_ratio_milli`) | Auto `GPIO0` Attenuation | `GPIO0` Voltage @ `14.4 V` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`220k / 15k` *(Official Default)*** | **`220 kΩ`** | **`15 kΩ`** | **`15.667x` (`15667`)** | `ADC_2_5db` (`>= 15000`) | `919 mV` |
+| `220k / 18k` | `220 kΩ` | `18 kΩ` | `13.222x` (`13222`) | `ADC_6db` (`10000..14999`) | `1089 mV` |
+| `220k / 10k` | `220 kΩ` | `10 kΩ` | `23.000x` (`23000`) | `ADC_2_5db` (`>= 15000`) | `626 mV` |
+| `200k / 10k` | `200 kΩ` | `10 kΩ` | `21.000x` (`21000`) | `ADC_2_5db` (`>= 15000`) | `686 mV` |
+| `150k / 10k` | `150 kΩ` | `10 kΩ` | `16.000x` (`16000`) | `ADC_2_5db` (`>= 15000`) | `900 mV` |
+| `100k / 10k` | `100 kΩ` | `10 kΩ` | `11.000x` (`11000`) | `ADC_6db` (`10000..14999`) | `1309 mV` |
+| `100k / 22k` *(Legacy v1.0/v2.0)* | `100 kΩ` | `22 kΩ` | `5.545x` (`5545`) | `ADC_11db` (`< 10000`) | `2597 mV` |
+| `Custom R1 / R2` + `Diode Offset` | Custom `R1` | Custom `R2` | `2000..50000` + `0..600 mV` | Auto (`2.5 / 6 / 11 dB`) | `< 3100 mV` |
+
+> [!CAUTION]
+> **DO NOT Wire `+12 V` or the `VBAT` Divider to the Underside `B+ / B-` Pads!**  
+> The round **`B+` / `B-`** solder pads on the underside of the ESP32-C6 SuperMini connect directly to a `4.2 V` single-cell LiPo charger IC — **NOT** to `GPIO0` or a `12 V` input! Applying `+12 V` to `B+` will immediately destroy the SuperMini board. Always wire the `220 kΩ / 15 kΩ` divider midpoint strictly to left-edge header pad **`0` (`GPIO0`)**.
 - **Onboard `GPIO8` `WS2812` Status LED Palette (Dimmed Automotive Brightness):**
   - **Deep Blue:** Idle / Waiting to auto-detect host USB protocol
   - **Saab Green:** Host protocol linked (`COBS_NATIVE`, `ELM327/STN`, `GVRET`, or `SLCAN`)

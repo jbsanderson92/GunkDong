@@ -5,6 +5,7 @@
  */
 #include "gunkdong_led.h"
 #include "gunkdong_pins.h"
+#include "gunkdong_twai.h"
 #include "esp32-hal-ledc.h"
 #include "esp32-hal-rgb-led.h"
 #include <Preferences.h>
@@ -68,12 +69,7 @@ bool time_before(uint32_t now_ms, uint32_t target_ms) {
 }
 
 uint16_t sample_obd_vbat_mv() {
-  const uint32_t adc_mv = analogReadMilliVolts(PIN_VBAT_ADC);
-  if (adc_mv < VBAT_ADC_MIN_VALID_MV) {
-    return 0U;
-  }
-  const uint32_t vbat = (adc_mv * (VBAT_DIV_R_TOP_OHM + VBAT_DIV_R_BOT_OHM)) / VBAT_DIV_R_BOT_OHM;
-  return (vbat > 65535UL) ? 65535U : static_cast<uint16_t>(vbat);
+  return gunkdong_read_vbat_adc_only_mv(nullptr);
 }
 
 void set_default_cfg(GdLedConfig &c) {

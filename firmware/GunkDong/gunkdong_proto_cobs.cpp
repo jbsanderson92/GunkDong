@@ -267,6 +267,7 @@ bool ble_sink_admit(const GunkCobsHdr &hdr, const uint8_t *payload) {
         case GD_CMD_LED_GET_CFG:
         case GD_CMD_BLE_GET_CFG:
         case GD_CMD_AUTO_GET_CFG:
+        case GD_CMD_VBAT_GET_CAL:
         case GD_CMD_BLKX_HELLO:
           break;
         default:
@@ -819,6 +820,35 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       memcpy(s_bench_echo_buf, &rsp, sizeof(rsp));
       send_cobs_packet(GD_RSP_CABLE_BENCH_STREAM, hdr.seq,
                        s_bench_echo_buf, (uint16_t)(sizeof(rsp) + echo_len));
+      break;
+    }
+
+    // ---- v2.1.0 Persisted GPIO0 VBAT Divider Calibration -------------------
+    case GD_CMD_VBAT_GET_CAL: {
+      GdVbatCalConfig cal{};
+      gunkdong_vbat_get_cal(cal);
+      send_cobs_packet(GD_RSP_VBAT_CAL, hdr.seq, &cal, sizeof(cal));
+      break;
+    }
+
+    case GD_CMD_VBAT_SET_CAL: {
+      uint32_t ratio_milli     = VBAT_DEFAULT_RATIO_MILLI;
+      uint16_t diode_offset_mv = VBAT_DEFAULT_DIODE_OFFSET_MV;
+      if (hdr.payload_len != 0U) {
+        if (hdr.payload_len < 6U) {
+          send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
+          break;
+        }
+        memcpy(&ratio_milli, payload, sizeof(uint32_t));
+        memcpy(&diode_offset_mv, payload + sizeof(uint32_t), sizeof(uint16_t));
+      }
+      if (!gunkdong_vbat_set_cal(ratio_milli, diode_offset_mv, true)) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
+        break;
+      }
+      GdVbatCalConfig out{};
+      gunkdong_vbat_get_cal(out);
+      send_cobs_packet(GD_RSP_VBAT_CAL, hdr.seq, &out, sizeof(out));
       break;
     }
 
