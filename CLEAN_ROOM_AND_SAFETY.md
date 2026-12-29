@@ -1,21 +1,25 @@
 > [!CAUTION]
-> **PRE-CAR VERIFICATION BUILD (v2.4.6) — LIVE IN-VEHICLE RE-TESTING STILL REQUIRED**  
-> While offline Ghidra disassembly, hard bootloader-address whitelisting (`verifyNoBootloaderOverlap`), 3-stage Stock-First CRC verification, and automated bench `--selftest` (`14/14` suites) have passed, **live in-vehicle re-testing is still pending** before daily-driver reliance. Always connect a **`12.5–14.2 V` regulated battery maintainer**, use a **verified wired USB-C data cable** (Bluetooth flashing is hard-blocked), and save full **`93LC66A` / ECU backups** before flashing any vehicle module.
+> **PRE-CAR VERIFICATION BUILD (`v2.4.6-pretest`) — LIVE IN-VEHICLE RE-TESTING STILL REQUIRED**  
+> `v2.4.6-pretest` has passed offline disassembly, permanent-bootloader address whitelisting (`verifyNoBootloaderOverlap`), 3-stage stock-first + runtime `B1000` CRC proofs, and **22/22 `--selftest --offline` checks (`EXIT_CODE=0`)**, and **still requires live in-vehicle re-testing** before daily-driver reliance.  
+> Software, firmware patches, schematics, and documentation are provided strictly **"AS IS" without warranty of any kind**. Modifying ECU/CIM/TCM/ACC/UEC/REC/BCM firmware or coding, actuating windows/relays, altering exterior lighting/brake strobes, or servicing SRS/Airbag systems carries inherent risk of vehicle immobilization, component damage, or personal injury; users assume all responsibility for off-road/local-law compliance, pinch/visibility safety, regulated **`12.5–14.2 V` battery maintainer** support, **wired USB-C flashing** (BLE is hard-blocked for flashing), and saving full EEPROM/flash backups first.  
+> **Dual K-Line Hardware Warning:** Never plug a single-transceiver bridged `Pin 7 + Pin 8` K-Line adapter into Dodge / Plymouth / Chrysler / Mopar vehicles (which carry switched power/SCI on OBD Pin 8); always use `GunkDong`'s two isolated K-Line transceivers (`U4` Pin 7 + `U5` Pin 8) for safe universal operation.
 
-# Clean-Room Engineering, Wired USB-C Flashing Lock & Safety Architecture (`GunkDong` v2.4.6)
+# Clean-Room Engineering, 5-Layer Recovery & Safety Architecture (`GunkDong` v2.4.6)
 
-## 1. Zero Autonomous Bus Spoofing & Diagnostic Coexistence
-- **Zero Autonomous Bus Spoofing:** Autonomous dongle CAN frame injection (`ACC Start`, `Comfort Blinkers`, `Warmup Windows`) is disabled by default so `GunkDong` operates strictly as a deterministic dual-CAN (`500 kbps` P-Bus + `33.333 / 83.333 kbps` SW-CAN I-Bus with `12 V` HVWU) and Dual K-Line (`OBD Pin 7` + `Saab Pin 8`) diagnostic interface.
-- **Wired USB-C Flashing Lock:** All ECU/module flashing in `GunkDongleStudio` and `GunkDiag` requires a wired USB-C connection (`VID_303A`) protected by COBS framing + IEEE `CRC-32` chunk verification, hard bootloader-address whitelists (`verifyNoBootloaderOverlap`), and 3-stage Stock-First CRCs + hardware GMLAN `$A2 == 0xE2 0x00` verification. Bluetooth (`BLE`) is strictly limited to live gauges, diagnostics, and `<1s` `$3B F7` option toggles.
+## 1. 5-Layer Mid-Flash Cable-Pull & Power-Loss Recovery
+1. **OBD-Powered `GunkDong` Autonomous `$3E` (`TesterPresent`) Session-Hold:** Because `GunkDong` draws regulated power from OBD Pin 16 (`+12 V`), if the host USB-C cable is bumped or the PC crashes mid-flash, `GunkDong` immediately drops any partial/truncated COBS + IEEE `CRC-32` chunk before it touches CAN and autonomously transmits GMLAN `$3E` (`TesterPresent`) heartbeats to hold the ECU's unlocked programming session alive for host reconnection.
+2. **`.wal` Write-Ahead Resume Journal (PC & Handheld MicroSD):** Both `GunkDongleStudio` and `GunkDiag` maintain a block-granular `.wal` Write-Ahead Resume Journal recording target VIN, module ID, `SHA-256` payload digest, and last acknowledged `$36` block index for deterministic session recovery.
+3. **Permanent Primary Bootloader Whitelist (`verifyNoBootloaderOverlap`):** Fail-closed RAM address guard before `$28` / `$34` permanently protecting `0x0FC000..0x0FFFFF` (`03_CIM` M16C Boot ROM, with `02_MOD749` restricted strictly to volatile SRAM `0x000400..0x002BFF`), `0x0000..0x28FF` & `0xF800..0xFFFF` (`05_REC`/`04_UEC` NEC `78K0` bootloader), `0x000000..0x00FFFF` (`02_TCM` `SH7055` bootloader), and `PPAGE 0x3F` / `0xF000..0xFFFF` + `0x080A..0x0BE6` (`16_ACC` `MC9S12DG128`).
+4. **Wired USB-C Flash Lock:** All module flashing and `93LC66A` writes hard-require wired USB-C (`VID_303A`); Bluetooth (`BLE`) is strictly restricted to live gauges, DTC diagnostics, and `<1s` `$3B F7` option toggles.
+5. **3-Stage Stock-First + Runtime `B1000` CRCs + `$A2` Gate + `1,500 ms` Bus Sweep:** Proves checksum math on unmodified stock `.gbf` first (Stage A), independently re-verifies patched RAM bootloader + runtime `B1000` CRCs + Studio/Handheld `SHA-256` parity (Stage B), requires ECU bootloader `$A2 == 0xE2 0x00` before `$20` reboot, and runs a `1,500 ms` post-flash `U2105..U2145` transient loss-of-communication DTC sweep at `RPM == 0` (Stage C).
 
-## 2. Electrical & Hardware Protection Rules
-1. **Schottky Diode OR-ing (`1N5819` / `SS14`):** Place a `1N5819` or `SS14` Schottky diode in series on the `5V` buck output (cathode toward the ESP32-C6 `5V` pad) so simultaneous Car `+12 V` + USB-C VBUS never backfeed.
-2. **Remove `120 Ω` Termination (`R2` / `121`) on P-Bus `VP230` Breakouts:** The vehicle's P-Bus is already terminated at `60 Ω`; remove any extra `120 Ω` terminator on DIY transceiver breakouts.
-3. **Capless `GPIO0` `220 kΩ / 15 kΩ` `VBAT` Sense:** Wire `220 kΩ` (`+12V_PROT` -> `GPIO0`) and `15 kΩ` (`GPIO0` -> `GND`). **Never connect `+12 V` to the underside `B+/B-` LiPo charger pads.**
+## 2. Electrical, Dual K-Line & Zero Bus-Spoofing Hardware Rules
+1. **Zero Autonomous Bus Spoofing:** `GunkDong` never injects unsolicited background convenience frames onto P-Bus or I-Bus; all `2003–2006` Saab 9-3 customizations execute natively inside target module firmware configured via `<1s` `$3B F7` DIDs.
+2. **Dual `1N5822` (`3A 40V` Schottky) Power Isolation:** Fit `D1` (`1N5822`) on OBD Pin 16 `+12 V` input and `D2` (`1N5822`) on the `MP1584EN` `5 V` buck output (cathode toward ESP32-C6 `5V` VBUS, paired with the SPDT `HANDHELD / PC` isolation switch) so simultaneous Car `+12 V` and Laptop USB-C never backfeed.
+3. **Isolated Dual K-Line Transceivers (`U4` Pin 7 + `U5` Pin 8 — Mopar / Chrysler Safety):** `GunkDong` uses two independent `TLIN1027DRQ1` (or `L9637D`) transceivers (`U4` on `GPIO17/GPIO1` -> OBD Pin 7, `U5` on `GPIO7/GPIO6` -> OBD Pin 8) with separate `1N4007` (`D3`/`D4`) + `510 Ω 1/2W` pull-ups. **Never plug a single-transceiver bridged `Pin 7 + Pin 8` adapter into Dodge / Plymouth / Chrysler / Mopar vehicles**, which place switched ignition voltage or SCI bus signals on OBD Pin 8.
+4. **Remove `R2` (`120 Ω` / `121`) on `SN65HVD230` Breakouts & Keep `GPIO0` `220k/15k` Divider Away from `B+/B-`:** Desolder the extra `120 Ω` terminator on blue `SN65HVD230` modules (the vehicle P-Bus is already `60 Ω`), and wire the `220 kΩ / 15 kΩ` `VBAT` divider strictly to left-edge pad `0` (`GPIO0`) — never to the underside `B+/B-` `4.2 V` LiPo pads.
 
-## 3. Clean-Room Guarantee
-Zero OEM `.gbf`, `.utl`, `.ssa`, `tech2.bin`, `eprom.bin`, `rfile000.000`, OEM `.dll`/`.jar` files, or raw `$27` lookup tables are stored in this repository.
-
----
-
-*Independent aftermarket diagnostic project compatible with 1998–2011 Saab vehicles. Not affiliated with, sponsored by, or endorsed by Saab AB, Scania CV AB, Hedin Parts & Logistics, or General Motors.*
+## 3. Clean-Room Guarantee & Legal Disclaimers
+- **Zero OEM Bytes in Git:** Zero `.gbf`, `.utl`, `.ssa`, `tech2*`, `eprom*`, `rfile*`, `SAS*`, OEM `.bin`/`.dll`/`.jar`, commercial game ROMs/WADs, or `$27` secret lookup tables are stored in this repository.
+- **"AS IS" No-Warranty Disclaimer:** PROVIDED STRICTLY **"AS IS"**, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL JOHN BENJAMIN SANDERSON OR SANDERSON TECH LLC BE LIABLE FOR ANY CLAIM, VEHICLE IMMOBILIZATION, MODULE DAMAGE, PERSONAL INJURY, OR INCIDENTAL/CONSEQUENTIAL DAMAGES.
+- **Trademark Non-Affiliation Notice:** Independent aftermarket diagnostic and research project compatible with 1998–2011 Saab vehicles. Not affiliated with, sponsored by, or endorsed by Saab AB, Scania CV AB, Hedin Parts & Logistics, or General Motors.
