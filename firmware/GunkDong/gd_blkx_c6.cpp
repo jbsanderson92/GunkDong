@@ -3,6 +3,7 @@
  * Matches gunkdong_blkx_proto.h v0x01, gunkdong_cobs_proto.h v2.0, and gd_blkx_c6.h
  */
 #include "gd_blkx_c6.h"
+#include "gunkdong_led.h"
 
 #include <esp_rom_sys.h>
 #include <esp_system.h>
@@ -1862,6 +1863,9 @@ bool gdBlkxC6OnCanRx(uint8_t bus, uint32_t canId, const uint8_t* data, uint8_t d
   }
   portEXIT_CRITICAL_SAFE(&s_mux);
 
+  if (consumed) {
+    gunkdong_led_pulse_rx();
+  }
   if (pushIso) {
     CanIsoFrame f = {};
     f.bus   = bus;

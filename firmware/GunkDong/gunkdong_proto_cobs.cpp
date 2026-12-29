@@ -599,6 +599,7 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         gunkdong_kline_get_timing(p1, p2, p3, p4);
         const size_t n_rx = gunkdong_kline_rx_read(&rx_pkt[sizeof(GunkKlineDataHdr)], 280U, kh.timeout_ms, p1);
         if (n_rx > 0) {
+          gunkdong_led_pulse_rx();
           gunkdong_vehicle_on_kline_rx(target_pin, &rx_pkt[sizeof(GunkKlineDataHdr)], n_rx);
           GunkKlineDataHdr rxh = {target_pin, 0, 0, (uint16_t)n_rx};
           memcpy(rx_pkt, &rxh, sizeof(rxh));
@@ -678,9 +679,13 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       if (hdr.payload_len == 0) {
         // Empty payload resets defaults
         gunkdong_led_reset_defaults(true);
-      } else if (hdr.payload_len >= sizeof(GdLedConfig)) {
+      } else if (hdr.payload_len >= GD_LED_CFG_LEGACY_SIZE) {
         GdLedConfig lcfg;
-        memcpy(&lcfg, payload, sizeof(lcfg));
+        gunkdong_led_get_config(lcfg);
+        const size_t copy_n = (hdr.payload_len >= sizeof(GdLedConfig))
+                                  ? sizeof(GdLedConfig)
+                                  : (size_t)GD_LED_CFG_LEGACY_SIZE;
+        memcpy(&lcfg, payload, copy_n);
         gunkdong_led_set_config(lcfg, true);
       } else {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
@@ -713,12 +718,16 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
     }
 
     case GD_CMD_AUTO_SET_CFG: {
-      if (hdr.payload_len < sizeof(GdAutonomousConfig)) {
+      if (hdr.payload_len < GD_AUTO_CFG_LEGACY_SIZE) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
       GdAutonomousConfig acfg;
-      memcpy(&acfg, payload, sizeof(acfg));
+      gunkdong_autonomous_get_config(acfg);
+      const size_t copy_n = (hdr.payload_len >= sizeof(GdAutonomousConfig))
+                                ? sizeof(GdAutonomousConfig)
+                                : (size_t)hdr.payload_len;
+      memcpy(&acfg, payload, copy_n);
       const GunkStatus st = gunkdong_autonomous_set_config(acfg, true);
       if (st != GD_STATUS_OK) {
         send_status_rsp(hdr.seq, hdr.cmd, st);
@@ -763,10 +772,12 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
+      gunkdong_led_pulse_rx();
       GdCablePingPayload p;
       memcpy(&p, payload, sizeof(p));
       p.dongle_rx_us = (uint32_t)esp_timer_get_time();
       send_cobs_packet(GD_RSP_CABLE_BENCH_PING, hdr.seq, &p, sizeof(p));
+      gunkdong_led_pulse_tx();
       break;
     }
 
@@ -775,6 +786,7 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
+      gunkdong_led_pulse_rx();
       GdCableStreamReq req;
       memcpy(&req, payload, sizeof(req));
       if (req.seq16 == 0U) {
@@ -820,6 +832,7 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       memcpy(s_bench_echo_buf, &rsp, sizeof(rsp));
       send_cobs_packet(GD_RSP_CABLE_BENCH_STREAM, hdr.seq,
                        s_bench_echo_buf, (uint16_t)(sizeof(rsp) + echo_len));
+      gunkdong_led_pulse_tx();
       break;
     }
 
@@ -1030,6 +1043,7 @@ void gunkdong_cobs_on_can_rx(const GunkCanMsg &msg) {
     rf.timestamp_us = msg.timestamp_us;
     memcpy(rf.data, msg.data, 8);
     send_cobs_packet(GD_EVT_RAW_CAN_RX, s_evt_seq++, &rf, sizeof(rf));
+    gunkdong_led_pulse_rx();
   }
 }
 
@@ -1071,6 +1085,7 @@ void gunkdong_cobs_service() {
     memcpy(&s_isotp_evt_buf[sizeof(ph)], rx_pdu->data, rx_pdu->len);
     send_cobs_packet(GD_EVT_ISOTP_RX, s_evt_seq++, s_isotp_evt_buf,
                      (uint16_t)(sizeof(ph) + rx_pdu->len));
+    gunkdong_led_pulse_rx();
     gunkdong_isotp_release_rx();
   }
 
@@ -1078,6 +1093,7 @@ void gunkdong_cobs_service() {
     uint8_t kbuf[sizeof(GunkKlineDataHdr) + 256U];
     const size_t n = gunkdong_kline_rx_read(&kbuf[sizeof(GunkKlineDataHdr)], 256U, 0U, 5U);
     if (n > 0) {
+      gunkdong_led_pulse_rx();
       const uint8_t kpin = gunkdong_kline_get_active_pin();
       gunkdong_vehicle_on_kline_rx(kpin, &kbuf[sizeof(GunkKlineDataHdr)], n);
       GunkKlineDataHdr kh = {kpin, 0, 0, (uint16_t)n};

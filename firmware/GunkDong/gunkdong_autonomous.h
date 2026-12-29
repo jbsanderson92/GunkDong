@@ -26,3 +26,4 @@ void    gunkdong_autonomous_service();
 // Returns 0 when clear, or 1..5 indicating which kill-switch layer is locking TX
 uint8_t gunkdong_autonomous_get_kill_layer();
 uint8_t gunkdong_autonomous_get_cooldown_sec();
+uint8_t gunkdong_autonomous_get_native_gunk_fw_mask();

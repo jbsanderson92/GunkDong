@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "gunkdong_proto_gvret.h"
+#include "gunkdong_led.h"
 #include "esp_timer.h"
 #include <string.h>
 
@@ -230,6 +231,7 @@ bool gunkdong_gvret_feed_byte(uint8_t b) {
         const uint32_t can_id = raw_id & (extd ? 0x1FFFFFFFUL : 0x7FFUL);
         const uint8_t bus = (s_buf[4] == 1U) ? CAN_BUS_IBUS : CAN_BUS_PBUS;
         if (s_sub_cmd == GV_BUILD_CAN_FRAME) {
+          gunkdong_led_pulse_tx();
           gunkdong_twai_tx(bus, can_id, extd, false, &s_buf[6], s_tx_expected_dlc, 15);
         }
         s_state = ST_IDLE;
@@ -287,4 +289,5 @@ void gunkdong_gvret_on_can_rx(const GunkCanMsg &msg) {
   }
   pkt[11U + dlc] = 0x00U; // Trailing terminator / zero checksum
   Serial.write(pkt, (size_t)(12U + dlc));
+  gunkdong_led_pulse_rx();
 }

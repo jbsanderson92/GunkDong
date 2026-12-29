@@ -754,7 +754,7 @@ void gunkdong_twai_service() {
     BusContext &ctx = s_bus[b];
     if (ctx.rx_pulse_pending) {
       ctx.rx_pulse_pending = false;
-      gunkdong_led_pulse_can();
+      gunkdong_led_note_can_seen();
     }
     if (ctx.err_pulse_pending) {
       ctx.err_pulse_pending = false;

@@ -14,18 +14,27 @@
 
 namespace {
 
-static constexpr uint32_t kLedNvsMagic        = 0x474C4533UL; // 'GLE3' (100% default brightness + BLE LED mode bits)
+static constexpr uint32_t kLedNvsMagicV3      = 0x474C4533UL; // 'GLE3' (40B legacy GdLedConfig)
+static constexpr uint32_t kLedNvsMagic        = 0x474C4534UL; // 'GLE4' (44B GdLedConfig w/ txrx_rgb)
 static constexpr uint16_t kParkedVbatMinMv    = 9000U;        // >= 9.0V OBD Pin 16 battery power
 static constexpr uint32_t kParkedSleepDelayMs = 90000UL;      // 90 s asleep with no host before 0 mA sleep
 static constexpr uint32_t kVbatSamplePeriodMs = 500UL;
 static constexpr uint32_t kBleLedPwmFreqHz    = 5000UL;       // 5 kHz flicker-free hardware LEDC PWM
 static constexpr uint8_t  kBleLedPwmResBits   = 8U;           // 8-bit duty (0..255)
 
+#pragma pack(push, 1)
+struct PersistedLedNvsV3 {
+  uint32_t magic;
+  uint8_t  legacy_cfg[GD_LED_CFG_LEGACY_SIZE];
+  uint16_t crc16;
+};
+
 struct PersistedLedNvs {
   uint32_t    magic;
   GdLedConfig cfg;
   uint16_t    crc16;
 };
+#pragma pack(pop)
 
 GdLedConfig       s_cfg{};
 GdActiveMode      s_mode                  = GD_MODE_IDLE;
@@ -34,12 +43,16 @@ volatile bool     s_bus_awake             = true;
 volatile bool     s_powerloss_hold        = false;
 volatile bool     s_comfort_phase_on      = false;
 volatile bool     s_hvwu_active           = false;
-volatile uint32_t s_can_until_ms          = 0;
-volatile uint32_t s_kline_until_ms        = 0;
-volatile uint32_t s_err_until_ms          = 0;
-volatile uint32_t s_preview_until_ms      = 0;
-volatile uint32_t s_preview_rgb           = 0;
-volatile uint32_t s_ble_until_ms          = 0;
+volatile uint32_t s_txrx_until_ms          = 0;
+volatile uint32_t s_txrx_cooldown_until_ms = 0;
+volatile uint32_t s_can_until_ms           = 0;
+volatile uint32_t s_kline_until_ms         = 0;
+volatile uint32_t s_err_until_ms           = 0;
+volatile uint32_t s_preview_until_ms       = 0;
+volatile uint32_t s_preview_start_ms       = 0;
+volatile uint32_t s_preview_rgb            = 0;
+volatile bool     s_preview_strobe         = false;
+volatile uint32_t s_ble_until_ms           = 0;
 volatile bool     s_ble_linked            = false;
 volatile bool     s_usb_active            = false;
 volatile bool     s_ble_unpaired          = false;
@@ -87,6 +100,7 @@ void set_default_cfg(GdLedConfig &c) {
   c.proto_rgb[5]       = 0x14B8A6UL; // GVRET       - Teal
   c.proto_rgb[6]       = 0xEC4899UL; // K-Line      - Magenta
   c.proto_rgb[7]       = 0xEAB308UL; // Passthrough - Gold
+  c.txrx_rgb           = 0x00C8FFUL; // Universal TX/RX Strobe - Cyan
 }
 
 void sanitize_cfg(GdLedConfig &c) {
@@ -94,15 +108,17 @@ void sanitize_cfg(GdLedConfig &c) {
   if (c.brightness_pct < 5U)   c.brightness_pct = 5U;
   if (c.brightness_pct > 100U) c.brightness_pct = 100U;
   c.idle_style        &= (uint8_t)(GD_LED_STYLE_STATIC_BIT | GD_LED_BLE_ALWAYS_BLUE_BIT |
-                                   GD_LED_BLE_PIN15_OFF_BIT | GD_LED_MAIN_BLE_OFF_BIT);
-  if ((c.idle_style & GD_LED_MAIN_BLE_OFF_BIT) != 0U) {
-    c.idle_style &= (uint8_t)~GD_LED_BLE_ALWAYS_BLUE_BIT;
+                                   GD_LED_BLE_PIN15_OFF_BIT | GD_LED_MAIN_TXRX_OFF_BIT |
+                                   GD_LED_TXRX_TX_ONLY_BIT);
+  if ((c.idle_style & GD_LED_MAIN_TXRX_OFF_BIT) != 0U) {
+    c.idle_style &= (uint8_t)~(GD_LED_BLE_ALWAYS_BLUE_BIT | GD_LED_TXRX_TX_ONLY_BIT);
   }
   c.blink_with_comfort = (c.blink_with_comfort != 0U) ? 1U : 0U;
   c.idle_rgb          &= 0x00FFFFFFUL;
   for (uint8_t i = 0; i < 8U; ++i) {
     c.proto_rgb[i] &= 0x00FFFFFFUL;
   }
+  c.txrx_rgb          &= 0x00FFFFFFUL;
 }
 
 void save_cfg_nvs() {
@@ -120,19 +136,58 @@ void save_cfg_nvs() {
 
 void load_cfg_nvs() {
   set_default_cfg(s_cfg);
+  bool migrate_v3 = false;
   Preferences p;
   if (p.begin("gd_led", true)) {
-    PersistedLedNvs rec{};
-    const size_t n = p.getBytes("cfg", &rec, sizeof(rec));
+    uint8_t raw[64] = {0};
+    const size_t n = p.getBytesLength("cfg");
+    if (n > 0U && n <= sizeof(raw)) {
+      p.getBytes("cfg", raw, n);
+    }
     p.end();
-    if (n == sizeof(rec) && rec.magic == kLedNvsMagic) {
-      const uint16_t crc = gunkdong_crc16_ccitt(reinterpret_cast<const uint8_t *>(&rec),
-                                                sizeof(rec) - sizeof(uint16_t));
-      if (crc == rec.crc16) {
-        s_cfg = rec.cfg;
-        sanitize_cfg(s_cfg);
+    if (n == sizeof(PersistedLedNvs)) {
+      PersistedLedNvs rec{};
+      memcpy(&rec, raw, sizeof(rec));
+      if (rec.magic == kLedNvsMagic) {
+        const uint16_t crc = gunkdong_crc16_ccitt(reinterpret_cast<const uint8_t *>(&rec),
+                                                  sizeof(rec) - sizeof(uint16_t));
+        if (crc == rec.crc16) {
+          s_cfg = rec.cfg;
+          sanitize_cfg(s_cfg);
+        }
+      }
+    } else if (n >= sizeof(PersistedLedNvsV3) && n <= (sizeof(PersistedLedNvsV3) + 4U)) {
+      // Handle both packed (46B) and natural 4-byte aligned (48B) legacy 'GLE3' records
+      uint32_t magic = 0;
+      memcpy(&magic, raw, sizeof(uint32_t));
+      if (magic == kLedNvsMagicV3) {
+        const size_t crc_off = n - sizeof(uint16_t);
+        uint16_t saved_crc = 0;
+        memcpy(&saved_crc, &raw[crc_off], sizeof(uint16_t));
+        const uint16_t calc_crc = gunkdong_crc16_ccitt(raw, (uint32_t)crc_off);
+        if (calc_crc == saved_crc) {
+          memcpy(&s_cfg, &raw[sizeof(uint32_t)], GD_LED_CFG_LEGACY_SIZE);
+          s_cfg.txrx_rgb = 0x00C8FFUL;
+          // Clear legacy bit1 so migrated devices use universal FLASH TX + RX unless OFF was set
+          s_cfg.idle_style &= (uint8_t)~GD_LED_BLE_ALWAYS_BLUE_BIT;
+          sanitize_cfg(s_cfg);
+          migrate_v3 = true;
+        }
       }
     }
+  }
+  if (migrate_v3) {
+    save_cfg_nvs();
+  }
+}
+
+void trigger_txrx_strobe() {
+  const uint32_t now = millis();
+  if (!time_before(now, s_txrx_cooldown_until_ms)) {
+    const uint32_t on_until = now + 28U;
+    const uint32_t cd_until = now + 56U; // 28 ms ON / 28 ms cooldown
+    s_txrx_until_ms          = (on_until == 0U) ? 1U : on_until;
+    s_txrx_cooldown_until_ms = (cd_until == 0U) ? 1U : cd_until;
   }
 }
 
@@ -203,11 +258,15 @@ void gunkdong_led_init() {
   s_powerloss_hold       = false;
   s_comfort_phase_on     = false;
   s_hvwu_active          = false;
-  s_can_until_ms         = 0;
-  s_kline_until_ms       = 0;
-  s_err_until_ms         = 0;
-  s_preview_until_ms     = 0;
-  s_ble_until_ms         = 0;
+  s_can_until_ms           = 0;
+  s_kline_until_ms         = 0;
+  s_txrx_until_ms          = 0;
+  s_txrx_cooldown_until_ms = 0;
+  s_err_until_ms           = 0;
+  s_preview_until_ms       = 0;
+  s_preview_start_ms       = 0;
+  s_preview_strobe         = false;
+  s_ble_until_ms           = 0;
   s_ble_linked           = false;
   s_usb_active           = false;
   s_ble_unpaired         = false;
@@ -227,8 +286,10 @@ void gunkdong_led_get_config(GdLedConfig &out_cfg) {
 void gunkdong_led_set_config(const GdLedConfig &cfg, bool save_nvs) {
   s_cfg = cfg;
   sanitize_cfg(s_cfg);
-  if ((s_cfg.idle_style & GD_LED_MAIN_BLE_OFF_BIT) != 0U) {
-    s_ble_until_ms = 0U;
+  if ((s_cfg.idle_style & GD_LED_MAIN_TXRX_OFF_BIT) != 0U) {
+    s_ble_until_ms           = 0U;
+    s_txrx_until_ms          = 0U;
+    s_txrx_cooldown_until_ms = 0U;
   }
   if (save_nvs) {
     save_cfg_nvs();
@@ -250,10 +311,13 @@ void gunkdong_led_factory_reset() {
   set_default_cfg(s_cfg);
   s_cfg.led_enabled        = 1U;
   s_cfg.brightness_pct     = 100U;
-  s_cfg.idle_style         = GD_LED_STYLE_STATIC_BIT; // Static idle, BT LED ON, BLE Flash on TX/RX
+  s_cfg.idle_style         = GD_LED_STYLE_STATIC_BIT; // Static idle, BT LED ON, FLASH TX + RX
   s_cfg.blink_with_comfort = 0U;                      // Blink w/ Comfort OFF
   s_ble_until_ms           = 0U;
+  s_txrx_until_ms          = 0U;
+  s_txrx_cooldown_until_ms = 0U;
   s_preview_until_ms       = 0U;
+  s_preview_strobe         = false;
   save_cfg_nvs();
 }
 
@@ -316,10 +380,15 @@ void gunkdong_led_set_factory_reset_override(uint8_t mode, bool phase_on) {
 void gunkdong_led_set_preview(uint32_t rgb24, uint16_t hold_ms) {
   if (hold_ms == 0U) {
     s_preview_until_ms = 0U;
+    s_preview_strobe   = false;
   } else {
+    const uint32_t now = millis();
+    s_preview_strobe   = ((rgb24 & 0x80000000UL) != 0U);
     s_preview_rgb      = rgb24 & 0x00FFFFFFUL;
-    uint32_t until     = millis() + hold_ms;
+    s_preview_start_ms = now;
+    uint32_t until     = now + hold_ms;
     s_preview_until_ms = (until == 0U) ? 1U : until;
+    s_last_update_ms   = 0U;
   }
 }
 
@@ -350,23 +419,39 @@ void gunkdong_led_set_hvwu(bool active) {
   }
 }
 
-void gunkdong_led_pulse_can() {
-  uint32_t until = millis() + 30U;
-  s_can_until_ms       = (until == 0U) ? 1U : until;
+void gunkdong_led_note_can_seen() {
   s_real_can_seen_boot = true;
+}
+
+void gunkdong_led_pulse_tx() {
+  if ((s_cfg.idle_style & GD_LED_MAIN_TXRX_OFF_BIT) == 0U) {
+    trigger_txrx_strobe();
+  }
+}
+
+void gunkdong_led_pulse_rx() {
+  // Never fire pulse_rx() on unrequested background car CAN broadcasts in passive GD_MODE_IDLE
+  if (s_mode == GD_MODE_IDLE) {
+    return;
+  }
+  if ((s_cfg.idle_style & (GD_LED_MAIN_TXRX_OFF_BIT | GD_LED_TXRX_TX_ONLY_BIT)) == 0U) {
+    trigger_txrx_strobe();
+  }
+}
+
+void gunkdong_led_pulse_can() {
+  s_real_can_seen_boot = true;
+  gunkdong_led_pulse_tx();
 }
 
 void gunkdong_led_pulse_kline() {
   uint32_t until = millis() + 45U;
   s_kline_until_ms = (until == 0U) ? 1U : until;
+  gunkdong_led_pulse_tx();
 }
 
 void gunkdong_led_pulse_ble() {
   const uint32_t now = millis();
-  if ((s_cfg.idle_style & GD_LED_MAIN_BLE_OFF_BIT) == 0U) {
-    uint32_t until = now + 90U;
-    s_ble_until_ms = (until == 0U) ? 1U : until;
-  }
   if ((uint32_t)(now - s_ble15_last_flicker_ms) >= 75U) {
     s_ble15_last_flicker_ms = now;
     uint32_t f_until = now + 30U;
@@ -436,8 +521,11 @@ void gunkdong_led_service() {
                             (s_ble_advertising || s_ble_unpaired || s_ble_paired_waiting);
   const bool ble_hs_quiet = s_ble_linked && !s_usb_active &&
                             time_before(now, s_ble_handshake_quiet_until_ms);
-  s_low_rmt_noise_mode = ble_adv_idle || ble_hs_quiet;
-  const uint32_t frame_pace_ms = s_low_rmt_noise_mode ? 100U : 16U;
+  const bool preview_or_strobe = time_before(now, s_preview_until_ms) ||
+                                 time_before(now, s_txrx_until_ms) ||
+                                 time_before(now, s_txrx_cooldown_until_ms);
+  s_low_rmt_noise_mode = (ble_adv_idle && !preview_or_strobe) || ble_hs_quiet;
+  const uint32_t frame_pace_ms = ble_hs_quiet ? 100U : (preview_or_strobe ? 8U : (s_low_rmt_noise_mode ? 100U : 16U));
   if ((uint32_t)(now - s_last_update_ms) < frame_pace_ms) {
     return; // <= 10 Hz (100 ms) while advertising/handshaking so 2.7 ms RMT transfers stay out of BLE events
   }
@@ -466,10 +554,20 @@ void gunkdong_led_service() {
       s_car_vbat_can_seen && no_host_asleep &&
       (s_quiet_since_ms != 0U) && ((uint32_t)(now - s_quiet_since_ms) >= kParkedSleepDelayMs);
 
-  // Live H/S/V slider preview works even when previewing colors before enabling
+  // Live H/S/V slider preview (with 0x80000000 strobe mode: 32 ms flash / 48 ms idle_rgb)
   if (time_before(now, s_preview_until_ms)) {
     const float g = static_cast<float>(s_cfg.brightness_pct) / 100.0f;
-    apply_hw_rgb(s_preview_rgb, (g < 0.15f) ? 0.15f : g);
+    const float eff_g = (g < 0.15f) ? 0.15f : g;
+    if (s_preview_strobe) {
+      const uint32_t phase_ms = (uint32_t)(now - s_preview_start_ms) % 80UL;
+      if (phase_ms < 32UL) {
+        apply_hw_rgb(s_preview_rgb, min(1.0f, eff_g * 1.15f));
+      } else {
+        apply_hw_rgb(s_cfg.idle_rgb, eff_g);
+      }
+    } else {
+      apply_hw_rgb(s_preview_rgb, eff_g);
+    }
     return;
   }
 
@@ -529,45 +627,36 @@ void gunkdong_led_service() {
     return base_gain;
   };
 
+  // Universal 28 ms ON / 28 ms cooldown TX/RX strobe across ALL active modes & autonomous TX
+  if ((s_cfg.idle_style & GD_LED_MAIN_TXRX_OFF_BIT) == 0U &&
+      time_before(now, s_txrx_until_ms)) {
+    const uint32_t strobe_rgb = (s_cfg.txrx_rgb != 0U) ? s_cfg.txrx_rgb : 0x00C8FFUL;
+    apply_hw_rgb(strobe_rgb, min(1.0f, base_gain * 1.18f));
+    return;
+  }
+
   // Wireless BLE context (COBS BLE handheld or BLE ELM327 phone, USB-C idle)
   const bool ble_mode = (s_mode == GD_PROTO_COBS_BLE) ||
                         (!s_usb_active && s_mode == GD_PROTO_ELM327) ||
                         (ble_ctx && (s_mode == GD_MODE_IDLE || s_mode == GD_PROTO_ELM327 ||
                                      s_mode == GD_PROTO_PASSTHROUGH));
   if (ble_mode) {
-    if (main_ble_off) {
-      // Main LED BLE Status == OFF: render user's Main LED Idle Color & Idle Mode as base color,
-      // while still honoring CAN and K-Line bus activity pulses.
-      uint32_t col = s_cfg.idle_rgb;
-      float gain   = idle_gain();
-      if (time_before(now, s_kline_until_ms)) {
-        col  = s_cfg.proto_rgb[6];
-        gain = min(1.0f, base_gain * 1.25f);
-      } else if (time_before(now, s_can_until_ms)) {
-        gain = min(1.0f, base_gain * 1.22f);
-      }
-      apply_hw_rgb(col, gain);
-    } else if ((s_cfg.idle_style & GD_LED_BLE_ALWAYS_BLUE_BIT) != 0U) {
-      apply_hw_rgb(s_cfg.proto_rgb[1], base_gain);                    // ALWAYS BLUE
-    } else if (time_before(now, s_ble_until_ms)) {
-      apply_hw_rgb(s_cfg.proto_rgb[1], min(1.0f, base_gain * 1.15f)); // FLASH ON TX/RX
+    if ((s_cfg.idle_style & GD_LED_BLE_ALWAYS_BLUE_BIT) != 0U || s_mode == GD_PROTO_COBS_BLE) {
+      apply_hw_rgb(s_cfg.proto_rgb[1], base_gain);
+    } else if (s_mode == GD_PROTO_ELM327) {
+      apply_hw_rgb(s_cfg.proto_rgb[4], base_gain);
+    } else if (s_mode == GD_PROTO_PASSTHROUGH) {
+      apply_hw_rgb(s_cfg.proto_rgb[7], base_gain);
     } else {
-      apply_hw_rgb(s_cfg.idle_rgb, idle_gain());                      // quiet -> user's Idle LED
+      apply_hw_rgb(s_cfg.idle_rgb, idle_gain());
     }
     return;
   }
 
   // Active wired protocol color vs Idle color
   if (s_mode >= GD_PROTO_COBS_USB && s_mode <= GD_PROTO_PASSTHROUGH) {
-    uint32_t col = s_cfg.proto_rgb[static_cast<uint8_t>(s_mode) - 1U];
-    float gain = base_gain;
-    if (time_before(now, s_kline_until_ms)) {
-      col  = s_cfg.proto_rgb[6]; // K-Line slot highlight
-      gain = min(1.0f, base_gain * 1.25f);
-    } else if (time_before(now, s_can_until_ms)) {
-      gain = min(1.0f, base_gain * 1.22f);
-    }
-    apply_hw_rgb(col, gain);
+    const uint32_t col = s_cfg.proto_rgb[static_cast<uint8_t>(s_mode) - 1U];
+    apply_hw_rgb(col, base_gain);
     return;
   }
 

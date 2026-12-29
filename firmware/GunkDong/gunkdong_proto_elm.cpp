@@ -9,6 +9,7 @@
 #include "gunkdong_isotp.h"
 #include "gunkdong_kline.h"
 #include "gunkdong_vehicle.h"
+#include "gunkdong_led.h"
 #include "gunkdong_cobs_proto.h"
 #include <string.h>
 #include <stdio.h>
@@ -424,6 +425,7 @@ void apply_protocol_hardware(ElmProto p) {
 
 void format_and_print_pdu(uint32_t rx_id, bool is_ext, const uint8_t *data, uint16_t len,
                           int8_t raw_dlc = -1, bool show_can_hdr = true) {
+  gunkdong_led_pulse_rx();
   char tmp[16];
   if (s_headers && show_can_hdr) {
     if (is_ext) {
@@ -1007,6 +1009,7 @@ void gunkdong_elm_reset(bool send_banner) {
 
 void gunkdong_elm_execute_line(const char *raw_line) {
   if (raw_line == nullptr) return;
+  gunkdong_led_pulse_tx();
 
   // Handle second stage of two-stage STPX burst payload ("DATA>" mode)
   if (s_stpx.awaiting_data) {

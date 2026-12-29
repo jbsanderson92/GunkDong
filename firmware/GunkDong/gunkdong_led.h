@@ -23,9 +23,12 @@ void     gunkdong_led_set_bus_awake(bool awake);
 void     gunkdong_led_set_powerloss_hold(bool holding);
 void     gunkdong_led_set_comfort_flash_phase(bool phase_on);
 void     gunkdong_led_set_hvwu(bool active);
+void     gunkdong_led_note_can_seen();
+void     gunkdong_led_pulse_tx();
+void     gunkdong_led_pulse_rx();
 void     gunkdong_led_pulse_can();
 void     gunkdong_led_pulse_kline();
-// ~90 ms Blue (proto_rgb[1]) flash on any BLE RX/TX packet (FLASH ON TX/RX BLE LED mode)
+// GPIO15 BT status LED packet flicker
 void     gunkdong_led_pulse_ble();
 // BLE client link state + whether a wired USB-C host protocol currently owns the modem
 void     gunkdong_led_set_ble_unpaired(bool unpaired_waiting);

@@ -649,7 +649,12 @@ KlineInitResult gunkdong_kline_slow_init_5baud(uint8_t obd_pin,
       return res;
     }
 
-    if (s_cfg.five_baud_mod == 0U) {
+    const bool is_kw82_or_kw81 = (s_cfg.five_baud_mod == 1U) ||
+                                 ((res.kw2 & 0x7FU) == 0x02U) ||
+                                 ((res.kw2 & 0x7FU) == 0x01U) ||
+                                 (s_baud == 8192UL) ||
+                                 (s_baud == 9600UL);
+    if (!is_kw82_or_kw81 && s_cfg.five_baud_mod == 0U) {
       // FIVE_BAUD_MOD == 0 (KW2000 / KW08 / ISO 9141-2): wait W4 for ~addr from ECU
       const uint32_t w4_rx_ms = (s_cfg.w4_ms >= 50U) ? ((uint32_t)s_cfg.w4_ms * 2UL) : 150UL;
       uint8_t inv_addr = 0;
@@ -736,13 +741,13 @@ size_t gunkdong_kline_rx_read(uint8_t *out_buf, size_t max_len,
       return 0;
     }
     out_buf[count++] = b;
-    gunkdong_led_pulse_kline();
+    gunkdong_led_pulse_rx();
   } else {
     while (count < max_len && Serial1.available() > 0) {
       out_buf[count++] = (uint8_t)Serial1.read();
     }
     if (count > 0) {
-      gunkdong_led_pulse_kline();
+      gunkdong_led_pulse_rx();
     }
     return count;
   }
@@ -792,7 +797,7 @@ size_t gunkdong_kline_poll_frame(uint8_t *out_buf, size_t max_len, uint32_t *out
       s_acc_len = 0U;
     }
     s_last_rx_end_ms = millis();
-    gunkdong_led_pulse_kline();
+    gunkdong_led_pulse_rx();
     return n;
   }
   return 0;

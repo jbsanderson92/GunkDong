@@ -246,6 +246,7 @@ bool try_send_async_rx_event(uint32_t ch_id, uint32_t proto_id, uint32_t rx_stat
 
 void enqueue_or_push_rx_msg(uint32_t ch_id, uint32_t proto_id, uint32_t rx_status,
                             uint32_t ts_us, const uint8_t *data, uint16_t len) {
+  gunkdong_led_pulse_rx();
   if (try_send_async_rx_event(ch_id, proto_id, rx_status, ts_us, data, len)) {
     return;
   }
@@ -686,6 +687,7 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
 
       size_t off = 8U;
       uint32_t sent_cnt = 0;
+      gunkdong_led_pulse_tx();
       while (off + sizeof(GdJ2534WireMsg) <= hdr.payload_len) {
         GdJ2534WireMsg wm;
         memcpy(&wm, pl + off, sizeof(wm));

@@ -398,19 +398,32 @@ struct GdDiagLockReq {
 // proto_rgb[8] slot indices:
 //   0 = COBS_USB, 1 = COBS_BLE, 2 = J2534, 3 = SLCAN,
 //   4 = ELM327,   5 = GVRET,    6 = KLINE, 7 = PASSTHROUGH
-// GdLedConfig::idle_style bit field (sizeof(GdLedConfig) unchanged)
-static constexpr uint8_t GD_LED_STYLE_STATIC_BIT    = 0x01U;  // 0 = PULSING, 1 = STATIC idle
-static constexpr uint8_t GD_LED_BLE_ALWAYS_BLUE_BIT = 0x02U;  // 0 = FLASH ON TX/RX, 1 = ALWAYS BLUE
+// GdLedConfig::idle_style bit field:
+//   bit0 (0x01) = GD_LED_STYLE_STATIC_BIT    (0 = PULSING, 1 = STATIC idle)
+//   bit1 (0x02) = GD_LED_BLE_ALWAYS_BLUE_BIT (legacy symbol kept so existing callers compile)
+//   bit2 (0x04) = GD_LED_BLE_PIN15_OFF_BIT   (1 = GPIO15 BT LED OFF)
+//   bits 3..4 (0x08 | 0x10) = Universal MAIN LED SEND / RECEIVE STATUS:
+//     0x00                     = FLASH TX + RX (default)
+//     GD_LED_TXRX_TX_ONLY_BIT  = FLASH TX ONLY (0x10)
+//     GD_LED_MAIN_TXRX_OFF_BIT = OFF (0x08)
+static constexpr uint8_t  GD_LED_STYLE_STATIC_BIT    = 0x01U;  // 0 = PULSING, 1 = STATIC idle
+static constexpr uint8_t  GD_LED_BLE_ALWAYS_BLUE_BIT = 0x02U;  // Legacy symbol kept for compatibility
 #define GD_LED_BLE_PIN15_OFF_BIT 0x04U
+static constexpr uint8_t  GD_LED_MAIN_TXRX_OFF_BIT   = 0x08U;  // 1 = OFF
 #define GD_LED_MAIN_BLE_OFF_BIT  0x08U
+static constexpr uint8_t  GD_LED_TXRX_TX_ONLY_BIT    = 0x10U;  // 1 = FLASH TX ONLY
+static constexpr uint16_t GD_LED_CFG_LEGACY_SIZE     = 40U;
+static constexpr uint32_t GD_LED_DEFAULT_TXRX_RGB    = 0x00C8FFUL;
+#define GD_CMD_SET_LED_CFG       GD_CMD_LED_SET_CFG
 
 struct GdLedConfig {
   uint8_t  led_enabled;          // 1 = ON (default), 0 = OFF (0x000000)
   uint8_t  brightness_pct;       // 5..100% (100% default)
-  uint8_t  idle_style;           // bit0 GD_LED_STYLE_STATIC_BIT, bit1 GD_LED_BLE_ALWAYS_BLUE_BIT
+  uint8_t  idle_style;           // bit0 static, bit2 pin15 off, bits3..4 TX/RX flash mode
   uint8_t  blink_with_comfort;   // 1 = 1:1 Amber 0xFF9600 sync with comfort blinkers
   uint32_t idle_rgb;             // Default 0x0E7A3A
   uint32_t proto_rgb[8];         // Per-protocol 0x00RRGGBB colors
+  uint32_t txrx_rgb;             // Default 0x00C8FF Cyan
 };
 
 struct GdLedPreviewReq {
@@ -446,6 +459,26 @@ struct GdAutonomousConfig {
   uint8_t hazard_abort;          // 1 = hazard / full latch aborts
   uint8_t extra_flags;           // bit0=FrontFog, bit1=RearFog, bit2=RearBrake, bit3=Reverse, bit4=CHMSL_3Blink, bit5=FogLowSpdOnly
   uint8_t trigger_test_acc;      // 1 = one-shot test apply ACC now (not persisted)
+
+  // v2.3 Warmup Window Roll-Down & Native Gunk Firmware Yield
+  uint8_t win_mask;              // bit0=FL, bit1=FR, bit2=RL, bit3=RR
+  uint8_t win_open_mode;         // 0=OFF, 1=CRACK ~10%, 2=25%, 3=50%, 4=100%
+  uint8_t win_parked_only;       // 1 = Speed == 0 mph default ON
+  uint8_t native_gunk_fw_mask;   // Read-only detected GD_NATIVE_GFW_* bitmask (CIM/REC/UEC/ACC)
+};
+
+static constexpr uint16_t GD_AUTO_CFG_LEGACY_SIZE = 23U;
+static constexpr uint8_t  GD_NATIVE_GFW_CIM       = 0x01U;
+static constexpr uint8_t  GD_NATIVE_GFW_REC       = 0x02U;
+static constexpr uint8_t  GD_NATIVE_GFW_UEC       = 0x04U;
+static constexpr uint8_t  GD_NATIVE_GFW_ACC       = 0x08U;
+
+enum GdWinOpenMode : uint8_t {
+  GD_WIN_OPEN_OFF      = 0,
+  GD_WIN_OPEN_CRACK_10 = 1,
+  GD_WIN_OPEN_25       = 2,
+  GD_WIN_OPEN_50       = 3,
+  GD_WIN_OPEN_100      = 4,
 };
 
 // ---- v2.0 BLE 5.0 Configuration ----------------------------------------------

@@ -5,6 +5,7 @@
  */
 #include "gunkdong_proto_slcan.h"
 #include "gunkdong_attest.h"
+#include "gunkdong_led.h"
 #include "gunkdong_pins.h"
 #include <string.h>
 #include <stdio.h>
@@ -211,6 +212,7 @@ void gunkdong_slcan_process_line(const char *line) {
         gunkdong_twai_reconfig(s_active_bus, s_pending_br, false, true);
         s_channel_open = true;
       }
+      gunkdong_led_pulse_tx();
       if (gunkdong_twai_tx(s_active_bus, can_id, extd, rtr, data, dlc, 25)) {
         Serial.write(extd ? "Z\r" : "z\r", 2);
       } else {
@@ -291,4 +293,5 @@ void gunkdong_slcan_on_can_rx(const GunkCanMsg &msg) {
   }
   out[pos++] = '\r';
   Serial.write((const uint8_t *)out, (size_t)pos);
+  gunkdong_led_pulse_rx();
 }
