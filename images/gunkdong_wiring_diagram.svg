@@ -203,10 +203,10 @@
   <text x="750" y="594" fill="#56D364" font-size="14.5" font-weight="700" text-anchor="middle">TH8056KDC (SOIC-8) &#8212; I-BUS SW-CAN &amp; 12V HVWU</text>
 
   <!-- Left pins of TH8056 -->
-  <text x="506" y="689" fill="#56D364" font-size="12.5" font-weight="700">Pin 6 &#8212; CANH (SW-CAN Bus)</text>
-  <text x="506" y="739" fill="#7EE787" font-size="12.5" font-weight="700">Pin 5 &#8212; LOAD (6.49 k&#937; to Pin 6)</text>
-  <text x="506" y="784" fill="#FF7B72" font-size="12.5" font-weight="700">Pin 7 &#8212; VBAT (+12V via Diode D1)</text>
-  <text x="506" y="819" fill="#8B949E" font-size="12" font-weight="600">Pin 8 &#8212; GND (+ 0.1 &#181;F to Pin 7)</text>
+  <text x="506" y="689" fill="#56D364" font-size="12.5" font-weight="700">Pin 7 &#8212; CANH (SW-CAN Bus)</text>
+  <text x="506" y="739" fill="#7EE787" font-size="12.5" font-weight="700">Pin 6 &#8212; LOAD (6.49 k&#937; to Pin 7)</text>
+  <text x="506" y="784" fill="#FF7B72" font-size="12.5" font-weight="700">Pin 5 &#8212; VBAT (+12V via Diode D1)</text>
+  <text x="506" y="819" fill="#8B949E" font-size="12" font-weight="600">Pin 8 &#8212; GND (+ 0.1 &#181;F to Pin 5)</text>
 
   <!-- Right pins of TH8056 -->
   <text x="994" y="639" fill="#56D364" font-size="12.5" font-weight="700" text-anchor="end">Pin 1 &#8212; TxD</text>
@@ -214,7 +214,7 @@
   <text x="994" y="749" fill="#F2CC60" font-size="12.5" font-weight="700" text-anchor="end">Pin 2 &#8212; MODE0</text>
   <text x="994" y="799" fill="#F2CC60" font-size="12.5" font-weight="700" text-anchor="end">Pin 3 &#8212; MODE1</text>
 
-  <!-- External 6.49 kOhm Resistor between Pin 6 (y=685) and Pin 5 (y=735) at x=418 -->
+  <!-- External 6.49 kOhm Resistor between Pin 7 (y=685) and Pin 6 (y=735) at x=418 -->
   <rect x="378" y="697" width="84" height="26" rx="4" fill="#1F2922" stroke="#56D364" stroke-width="1.5"/>
   <text x="420" y="714" fill="#7EE787" font-size="11.5" font-weight="700" text-anchor="middle">6.49 k&#937; 1%</text>
 
@@ -238,11 +238,11 @@
   <!-- ORTHOGONAL WIRING NETS (ZERO TEXT CROSSINGS)                          -->
   <!-- ===================================================================== -->
 
-  <!-- 1. +12V Net: OBD Pin 16 (320,185) -> Diode D1 -> Node (604,185) -> Buck IN+ & TH8056 Pin 7 (y=780) -->
+  <!-- 1. +12V Net: OBD Pin 16 (320,185) -> Diode D1 -> Node (604,185) -> Buck IN+ & TH8056 Pin 5 (y=780) -->
   <line x1="320" y1="185" x2="454" y2="185" stroke="#FF7B72" stroke-width="2.6"/>
   <line x1="582" y1="185" x2="632" y2="185" stroke="#FF7B72" stroke-width="2.6"/>
   <circle cx="604" cy="185" r="4.5" fill="#FF7B72"/>
-  <!-- Protected +12V drop via x=604 -> y=324 -> x=356 -> y=780 -> TH8056 Pin 7 (490,780) -->
+  <!-- Protected +12V drop via x=604 -> y=324 -> x=356 -> y=780 -> TH8056 Pin 5 (490,780) -->
   <polyline points="604,185 604,324 356,324 356,780 490,780" fill="none" stroke="#FF7B72" stroke-width="2.4"/>
   <circle cx="490" cy="780" r="4.5" fill="#FF7B72"/>
 
@@ -282,10 +282,10 @@
   <line x1="1010" y1="490" x2="1160" y2="490" stroke="#58A6FF" stroke-width="2.6"/>
   <circle cx="1010" cy="490" r="4.5" fill="#58A6FF"/>
 
-  <!-- 7. I-Bus SW-CAN Vehicle Wire: OBD Pin 1 (320,685) -> TH8056 Pin 6 (490,685) + 6.49k to Pin 5 (490,735) -->
+  <!-- 7. I-Bus SW-CAN Vehicle Wire: OBD Pin 1 (320,685) -> TH8056 Pin 7 (490,685) + 6.49k to Pin 6 (490,735) -->
   <line x1="320" y1="685" x2="490" y2="685" stroke="#3FB950" stroke-width="3"/>
   <circle cx="490" cy="685" r="4.5" fill="#3FB950"/>
-  <!-- 6.49k load tap from (420,685) through resistor box (y=697..723) to (420,735) -> Pin 5 (490,735) -->
+  <!-- 6.49k load tap from (420,685) through resistor box (y=697..723) to (420,735) -> Pin 6 (490,735) -->
   <circle cx="420" cy="685" r="4.5" fill="#3FB950"/>
   <line x1="420" y1="685" x2="420" y2="697" stroke="#3FB950" stroke-width="2.4"/>
   <polyline points="420,723 420,735 490,735" fill="none" stroke="#7EE787" stroke-width="2.4"/>
@@ -326,6 +326,6 @@
 
   <text x="858" y="1000" fill="#F0F6FC" font-size="13" font-weight="700">CRITICAL DIY BUILD CHECKS:</text>
   <text x="858" y="1021" fill="#FFA198" font-size="12">&#8226; Desolder the 120 &#937; resistor on VP230 (car P-Bus is already 60 &#937; terminated).</text>
-  <text x="858" y="1040" fill="#7EE787" font-size="12">&#8226; Fit 6.49 k&#937; (Pin 6&#8596;Pin 5) &amp; 10 k&#937; pull-up to 3V3 (Pin 4 RXD) on TH8056KDC.</text>
+  <text x="858" y="1040" fill="#7EE787" font-size="12">&#8226; Fit 6.49 k&#937; (Pin 7&#8596;Pin 6) &amp; 10 k&#937; pull-up to 3V3 (Pin 4 RXD) on TH8056KDC.</text>
   <text x="858" y="1059" fill="#FFA657" font-size="12">&#8226; Flip VBUS switch to PC before plugging USB-C into a laptop/desktop computer.</text>
 </svg>

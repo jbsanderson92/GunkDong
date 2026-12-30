@@ -14,7 +14,7 @@ All GPIO assignments are locked in [`firmware/GunkDong/gunkdong_pins.h`](firmwar
 | **P-Bus HS-CAN (`TWAI0`)** | `PIN_PBUS_TX` | `GPIO20` | `VP230` (`SN65HVD230`) / `TJA1051T/3` `TXD` (**`120 Ω` removed**) | `Pin 6` (`CANH`), `Pin 14` (`CANL`) | **Core (Required)** |
 | **P-Bus HS-CAN (`TWAI0`)** | `PIN_PBUS_RX` | `GPIO19` | `VP230` (`SN65HVD230`) / `TJA1051T/3` `RXD` (`3.3 V` logic) | `Pin 6` (`CANH`), `Pin 14` (`CANL`) | **Core (Required)** |
 | **I-Bus SW-CAN (`TWAI1`)** | `PIN_IBUS_TX` | `GPIO18` | `TH8056KDC` / `NCV7356` `Pin 1 (TxD)` | `Pin 1` (`SW-CAN`) | **Core (Required)** |
-| **I-Bus SW-CAN (`TWAI1`)** | `PIN_IBUS_RX` | `GPIO14` | `TH8056KDC` `Pin 4 (RXD)` + **`10 kΩ` pull-up to `3V3`** | `Pin 1` (+ **`6.49 kΩ`** `Pin 6` ↔ `Pin 5`) | **Core (Required)** |
+| **I-Bus SW-CAN (`TWAI1`)** | `PIN_IBUS_RX` | `GPIO14` | `TH8056KDC` `Pin 4 (RXD)` + **`10 kΩ` pull-up to `3V3`** | `Pin 1` (+ **`6.49 kΩ`** `Pin 7` ↔ `Pin 6`) | **Core (Required)** |
 | **SW-CAN Mode `M0`** | `PIN_SWCAN_M0` | `GPIO2` | `TH8056KDC` `Pin 2 (MODE0)` | Mode / `83.333 kbps` HS control | **Core (Required)** |
 | **SW-CAN Mode `M1`** | `PIN_SWCAN_M1` | `GPIO3` | `TH8056KDC` `Pin 3 (MODE1)` | Mode / `12 V` HVWU wake pulse | **Core (Required)** |
 | **Status RGB LED** | `PIN_STATUS_RGB` | `GPIO8` | Onboard `WS2812` via built-in `rgbLedWrite()` | Visual bus/link status LED | **Core (Onboard)** |
@@ -56,9 +56,9 @@ For **2003–2011 Saab 9-3 NG (`9440`)** diagnostics, logging, and ECU flashing,
 | **`2`** | `MODE0` | `ESP32-C6 GPIO2` | Mode bit `M0` (`PIN_SWCAN_M0`) |
 | **`3`** | `MODE1` | `ESP32-C6 GPIO3` | Mode bit `M1` (`PIN_SWCAN_M1`) |
 | **`4`** | `RXD` | `ESP32-C6 GPIO14` | **Required `10 kΩ` pull-up resistor from `Pin 4` to `ESP32-C6 3V3`** (open-drain output) |
-| **`5`** | `LOAD` | `6.49 kΩ` load resistor | **Required `6.49 kΩ` (`1%`, `0.25 W`–`0.5 W`) resistor between `Pin 5 (LOAD)` and `Pin 6 (CANH)`** |
-| **`6`** | `CANH` | **OBD-II `Pin 1`** | Single-Wire CAN I-Bus + other end of the `6.49 kΩ` resistor from `Pin 5` |
-| **`7`** | `VBAT` | **OBD-II `Pin 16` (`+12 V`)** | Series reverse-blocking diode (`SS14` / `1N5819` / `1N4007`) + `100 nF` (`>= 25 V`) cap to `GND` |
+| **`5`** | `VBAT` | **OBD-II `Pin 16` (`+12 V`)** | Series reverse-blocking diode (`1N5822` / `SS14` / `1N5819` / `1N4007`) + `100 nF` (`>= 25 V`) cap to `GND` |
+| **`6`** | `LOAD` | `6.49 kΩ` load resistor | **Required `6.49 kΩ` (`1%`, `0.25 W`–`0.5 W`) resistor between `Pin 6 (LOAD)` and `Pin 7 (CANH)`** |
+| **`7`** | `CANH` | **OBD-II `Pin 1`** | Single-Wire CAN I-Bus + other end of the `6.49 kΩ` resistor from `Pin 6` |
 | **`8`** | `GND` | Common `GND` | Tie to `ESP32-C6 GND` and **OBD-II `Pins 4 + 5`** |
 
 #### `TH8056KDC` / `NCV7356` Hardware Mode Truth Table
@@ -77,7 +77,7 @@ For **2003–2011 Saab 9-3 NG (`9440`)** diagnostics, logging, and ECU flashing,
 #### Option 1 — Switchless `5 V` Buck Handheld Power-Out Wiring (Default for `GunkDiag™` Handhelds)
 To power a connected **`GunkDiag™`** touchscreen handheld (`ES3C35P` or `Waveshare ESP32-P4-3.5`) directly over a single USB-C cable from the car's OBD-II port:
 1. Route **OBD-II `Pin 16` (`+12 V`)** through a reverse-polarity Schottky diode (`SS14` / `1N5819`, `>= 40 V`) to the `+12V_PROT` node.
-2. Feed `+12V_PROT` into **both** `TH8056KDC Pin 7 (VBAT)` and a **`12 V` → `5 V` (`>= 1.5 A`) automotive buck converter `IN+`**.
+2. Feed `+12V_PROT` into **both** `TH8056KDC Pin 5 (VBAT)` and a **`12 V` → `5 V` (`>= 1.5 A`) automotive buck converter `IN+`**.
 3. **Mandatory Schottky Diode OR-ing (`1N5819` / `SS14`) on `5 V` Buck Output:** Place a `1N5819` or `SS14` Schottky diode in series between the buck converter's **`+5 V OUT`** (anode) and the `ESP32-C6` **`5V` (`VBUS`)** pad (**cathode toward SuperMini `5V` pad**), in addition to or replacing any buck cutoff switch, so simultaneous Car `+12 V` + Laptop USB-C (`Tech2Win` / `J2534`) cannot backfeed either way even if a switch isn't flipped. (Bridge `J1962 Pins 4 + 5` to common `GND`.)
 
 > [!CAUTION]
@@ -86,7 +86,7 @@ To power a connected **`GunkDiag™`** touchscreen handheld (`ES3C35P` or `Waves
 
 #### Option 2 — Wiring for Windows Laptop Use Instead (Same Firmware `.bin`!)
 If you are building `GunkDong` for **Windows PC / Laptop use** (`TrionicCANFlasher`, `T8Suite`, `T7Suite`, `SavvyCAN`, `FORScan`, J2534) — or want safe dual-use:
-- **Dedicated Laptop Build:** **Omit the `12 V` → `5 V` buck converter completely.** Leave the `ESP32-C6` `5V` pin unconnected so the ESP32-C6 and `VP230` draw power solely from your laptop's USB-C cable. **Keep OBD-II `Pin 16` (`+12 V`) wired through the reverse-blocking diode to `TH8056KDC Pin 7 (VBAT)`** (and to the optional `TLIN1027DRQ1 Pin 7 VSUP` / `510 Ω` pull-ups if building K-Line), and tie OBD-II `Pins 4 + 5` to common `GND`.
+- **Dedicated Laptop Build:** **Omit the `12 V` → `5 V` buck converter completely.** Leave the `ESP32-C6` `5V` pin unconnected so the ESP32-C6 and `VP230` draw power solely from your laptop's USB-C cable. **Keep OBD-II `Pin 16` (`+12 V`) wired through the reverse-blocking diode to `TH8056KDC Pin 5 (VBAT)`** (and to the optional `TLIN1027DRQ1 Pin 7 VSUP` / `510 Ω` pull-ups if building K-Line), and tie OBD-II `Pins 4 + 5` to common `GND`.
 - **Dual-Use Handheld + Laptop Build:** Insert an **SPDT isolation switch (`HANDHELD` / `PC`)** in series between the `5 V` buck output and `ESP32-C6 5V` (`OPEN` in `PC` mode).
 - **Zero Firmware Changes Needed:** Both power options run the **exact same `GunkDongle_v2.1.0_Update.bin` firmware**!
 
