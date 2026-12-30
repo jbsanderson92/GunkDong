@@ -39,6 +39,25 @@ uint8_t    s_tx_enc[MAX_ENCODED_FRAME + 2U];
 
 GdCobsSink s_active_sink = GD_COBS_SINK_USB;
 SemaphoreHandle_t s_cobs_tx_mtx = nullptr;
+static constexpr size_t USB_TX_Q_CAP = 24576U;
+uint8_t         s_usb_tx_q[USB_TX_Q_CAP];
+size_t          s_usb_tx_head = 0U;
+size_t          s_usb_tx_tail = 0U;
+volatile size_t s_usb_tx_used = 0U;
+
+void pump_usb_tx_q_locked() {
+  while (s_usb_tx_used > 0U) {
+    const int avail = Serial.availableForWrite();
+    if (avail <= 0) { break; }
+    size_t contig = USB_TX_Q_CAP - s_usb_tx_tail;
+    if (contig > s_usb_tx_used) { contig = s_usb_tx_used; }
+    if (contig > (size_t)avail) { contig = (size_t)avail; }
+    const size_t written = Serial.write(&s_usb_tx_q[s_usb_tx_tail], contig);
+    if (written == 0U) { break; }
+    s_usb_tx_tail = (s_usb_tx_tail + written) % USB_TX_Q_CAP;
+    s_usb_tx_used -= written;
+  }
+}
 bool       s_stream_raw[CAN_BUS_COUNT] = {false, false};
 uint8_t    s_evt_seq = 0;
 uint8_t    s_atz_match = 0;
@@ -169,17 +188,23 @@ void send_cobs_packet_to(GdCobsSink sink, uint8_t cmd, uint8_t seq,
     }
   } else {
     const size_t wire_len = enc_len + 1U;
-    int avail = Serial.availableForWrite();
-    if ((size_t)avail < wire_len && Serial.isConnected()) {
-      // Tier 1 VIP drain: wait up to 120 ms (480 x 250 us) for host SD-write pause to clear
-      for (uint16_t w = 0U; w < 480U && (size_t)avail < wire_len && Serial.isConnected(); ++w) {
-        delayMicroseconds(250);
-        avail = Serial.availableForWrite();
+    pump_usb_tx_q_locked();
+    if ((USB_TX_Q_CAP - s_usb_tx_used) < wire_len) {
+      for (uint16_t w = 0U; w < 480U && (USB_TX_Q_CAP - s_usb_tx_used) < wire_len; ++w) {
+        if ((w & 3U) == 3U) { delay(1); } else { delayMicroseconds(250); }
+        pump_usb_tx_q_locked();
       }
     }
-    // Atomic COBS write: enqueue complete frame with trailing 0x00 delimiter only
-    if ((size_t)avail >= wire_len) {
-      Serial.write(s_tx_enc, wire_len);
+    if ((USB_TX_Q_CAP - s_usb_tx_used) >= wire_len) {
+      const size_t first = ((USB_TX_Q_CAP - s_usb_tx_head) < wire_len)
+                               ? (USB_TX_Q_CAP - s_usb_tx_head) : wire_len;
+      memcpy(&s_usb_tx_q[s_usb_tx_head], s_tx_enc, first);
+      if (wire_len > first) {
+        memcpy(&s_usb_tx_q[0], &s_tx_enc[first], wire_len - first);
+      }
+      s_usb_tx_head = (s_usb_tx_head + wire_len) % USB_TX_Q_CAP;
+      s_usb_tx_used += wire_len;
+      pump_usb_tx_q_locked();
     }
   }
   if (s_cobs_tx_mtx != nullptr) {
@@ -893,6 +918,11 @@ void gunkdong_cobs_init() {
 }
 
 void gunkdong_cobs_reset() {
+  if (s_cobs_tx_mtx != nullptr) { xSemaphoreTake(s_cobs_tx_mtx, portMAX_DELAY); }
+  s_usb_tx_head = 0U;
+  s_usb_tx_tail = 0U;
+  s_usb_tx_used = 0U;
+  if (s_cobs_tx_mtx != nullptr) { xSemaphoreGive(s_cobs_tx_mtx); }
   s_rx_enc_usb_len = 0;
   s_rx_enc_ble_len = 0;
   s_stream_raw[0] = false;
@@ -1047,9 +1077,10 @@ void gunkdong_cobs_on_can_rx(const GunkCanMsg &msg) {
   const bool consumed_isotp = gdBlkxC6OwnsBus(msg.bus) ? true : gunkdong_isotp_on_can_rx(msg);
   if (msg.bus < CAN_BUS_COUNT && s_stream_raw[msg.bus] && !consumed_isotp) {
     if (s_active_sink == GD_COBS_SINK_USB) {
-      // Tier 1 (Highest, 0..24 KB): Commands, Heartbeats, Status, BLKX, K-Line & 4,095 B ISO-TP
-      // Tier 2 (High, >= 6 KB free): Diag IDs, 0x646 80-frame CIM burst, UUDT 0x540..55F, Immo 0x480/488, 0x380, ISM
-      // Tier 3 (Lowest, >= 10 KB free): Repeating P-Bus/I-Bus gauge broadcasts shed first during host SD stalls
+      if (s_usb_tx_used > 0U && s_cobs_tx_mtx != nullptr && xSemaphoreTake(s_cobs_tx_mtx, 0) == pdTRUE) {
+        pump_usb_tx_q_locked();
+        xSemaphoreGive(s_cobs_tx_mtx);
+      }
       const bool tier2_diag =
           (!msg.extd) &&
           (msg.id == 0x060U || msg.id == 0x090U ||
@@ -1062,8 +1093,8 @@ void gunkdong_cobs_on_can_rx(const GunkCanMsg &msg) {
            (msg.id >= 0x5E0U && msg.id <= 0x5FFU) ||
            (msg.id >= 0x640U && msg.id <= 0x65FU) ||
            (msg.id >= 0x7D0U && msg.id <= 0x7FFU));
-      const int min_free = tier2_diag ? 6144 : 10240;
-      if (Serial.availableForWrite() < min_free) {
+      const size_t min_free = tier2_diag ? 6144U : 10240U;
+      if ((USB_TX_Q_CAP - s_usb_tx_used) < min_free) {
         return;
       }
     }
@@ -1081,6 +1112,10 @@ void gunkdong_cobs_on_can_rx(const GunkCanMsg &msg) {
 }
 
 void gunkdong_cobs_service() {
+  if (s_usb_tx_used > 0U && s_cobs_tx_mtx != nullptr && xSemaphoreTake(s_cobs_tx_mtx, 0) == pdTRUE) {
+    pump_usb_tx_q_locked();
+    xSemaphoreGive(s_cobs_tx_mtx);
+  }
   if (!gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
     gunkdong_isotp_service();
   }

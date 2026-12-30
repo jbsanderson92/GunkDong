@@ -8,6 +8,12 @@
 #include "gunkdong_pins.h"
 #include "gunkdong_led.h"
 #include "esp_attr.h"
+#if __has_include("soc/pcr_struct.h")
+  #include "soc/pcr_struct.h"
+  #define GD_HAS_PCR_STRUCT 1
+#else
+  #define GD_HAS_PCR_STRUCT 0
+#endif
 #include "driver/gpio.h"
 #include "driver/rtc_io.h"
 #include "esp32-hal-adc.h"
@@ -63,6 +69,7 @@ struct BusContext {
 BusContext s_bus[CAN_BUS_COUNT];
 SwcanMode     s_swcan_mode      = SWCAN_MODE_NORMAL_33K;
 volatile bool s_host_can_active = false;
+portMUX_TYPE  s_ring_mux        = portMUX_INITIALIZER_UNLOCKED;
 
 GunkCanMsg        s_rx_ring[RX_RING_SIZE];
 volatile uint16_t s_rx_head = 0;
@@ -240,15 +247,18 @@ uint16_t sample_gpio0_capless_mv() {
 }
 
 void IRAM_ATTR rx_ring_push_isr(const GunkCanMsg &m) {
+  portENTER_CRITICAL_ISR(&s_ring_mux);
   const uint16_t head = s_rx_head;
   const uint16_t next = (uint16_t)((head + 1U) % RX_RING_SIZE);
   if (next == s_rx_tail) {
     s_rx_overflow = true;
-      s_rx_overflow_cnt++;
+    s_rx_overflow_cnt++;
+    portEXIT_CRITICAL_ISR(&s_ring_mux);
     return;
   }
   s_rx_ring[head] = m;
   s_rx_head = next;
+  portEXIT_CRITICAL_ISR(&s_ring_mux);
 }
 
 bool IRAM_ATTR on_twai_tx_done_isr(twai_node_handle_t handle,
@@ -283,13 +293,13 @@ bool IRAM_ATTR on_twai_rx_done_isr(twai_node_handle_t handle,
   (void)edata;
   BusContext *ctx = static_cast<BusContext *>(user_ctx);
   uint8_t raw_buf[8];
-  memset(raw_buf, 0, sizeof(raw_buf));
+  for (uint8_t z = 0; z < 8U; ++z) { raw_buf[z] = 0U; }
   twai_frame_t rx_frame;
-  memset(&rx_frame, 0, sizeof(rx_frame));
+  rx_frame = {};
   rx_frame.buffer = raw_buf;
   rx_frame.buffer_len = sizeof(raw_buf);
 
-  while (twai_node_receive_from_isr(handle, &rx_frame) == ESP_OK) {
+  if (twai_node_receive_from_isr(handle, &rx_frame) == ESP_OK) {
     GunkCanMsg msg;
     msg.bus = (ctx != nullptr) ? ctx->bus_idx : 0;
     msg.extd = (rx_frame.header.ide != 0);
@@ -299,7 +309,7 @@ bool IRAM_ATTR on_twai_rx_done_isr(twai_node_handle_t handle,
     msg.dlc = (uint8_t)len;
     msg.id = rx_frame.header.id & (msg.extd ? TWAI_EXT_ID_MASK : TWAI_STD_ID_MASK);
     msg.timestamp_us = (uint32_t)esp_timer_get_time();
-    memcpy(msg.data, raw_buf, 8);
+    for (uint8_t z = 0; z < 8U; ++z) { msg.data[z] = raw_buf[z]; }
 
     if (ctx != nullptr) {
       ctx->bus_off_latched = false;
@@ -471,8 +481,13 @@ bool create_and_start_bus(BusContext &ctx) {
   // single-core C6, starving BLE Slave Connection Events #0..#5 (HCI 0x3E / 0x23e).
   // Clear BEI|ALI|EPI in Reset Mode before twai_node_enable() (keeping RI|TI|EI active).
   {
+#if GD_HAS_PCR_STRUCT
+    if (PCR.twai0_conf.twai0_clk_en && !PCR.twai0_conf.twai0_rst_en) { TWAI0.interrupt_enable.val &= ~0xE0UL; }
+    if (PCR.twai1_conf.twai1_clk_en && !PCR.twai1_conf.twai1_rst_en) { TWAI1.interrupt_enable.val &= ~0xE0UL; }
+#else
     twai_dev_t *hw = (ctx.bus_idx == CAN_BUS_PBUS) ? &TWAI0 : &TWAI1;
     hw->interrupt_enable.val &= ~0xE0UL;
+#endif
   }
 
   if (twai_node_enable(ctx.handle) != ESP_OK) {
@@ -529,12 +544,12 @@ bool gunkdong_twai_init() {
 }
 
 void gunkdong_twai_set_host_active(bool active) {
-  if (s_host_can_active == active) {
-    return;
-  }
+  if (s_host_can_active == active) { return; }
   s_host_can_active = active;
+  portENTER_CRITICAL(&s_ring_mux);
   s_rx_tail = s_rx_head;
   s_rx_overflow = false;
+  portEXIT_CRITICAL(&s_ring_mux);
   if (active) {
     apply_swcan_pins(s_swcan_mode);
     for (uint8_t b = 0; b < CAN_BUS_COUNT; ++b) {
@@ -552,13 +567,13 @@ void gunkdong_twai_set_host_active(bool active) {
     }
     digitalWrite(PIN_SWCAN_M0, LOW);
     digitalWrite(PIN_SWCAN_M1, LOW);
+    portENTER_CRITICAL(&s_ring_mux);
     s_rx_tail = s_rx_head;
+    portEXIT_CRITICAL(&s_ring_mux);
   }
 }
 
-bool gunkdong_twai_is_host_active() {
-  return s_host_can_active;
-}
+bool gunkdong_twai_is_host_active() { return s_host_can_active; }
 
 bool gunkdong_twai_reconfig(uint8_t bus, uint32_t bitrate, bool listen_only, bool enabled) {
   if (bus >= CAN_BUS_COUNT) {
@@ -768,12 +783,16 @@ bool gunkdong_twai_tx(uint8_t bus, uint32_t id, bool extd, bool rtr,
 
 bool gunkdong_twai_rx_pop(GunkCanMsg &out_msg) {
   while (true) {
+    GunkCanMsg msg;
+    portENTER_CRITICAL(&s_ring_mux);
     const uint16_t tail = s_rx_tail;
     if (tail == s_rx_head) {
+      portEXIT_CRITICAL(&s_ring_mux);
       return false;
     }
-    const GunkCanMsg msg = s_rx_ring[tail];
+    msg = s_rx_ring[tail];
     s_rx_tail = (uint16_t)((tail + 1U) % RX_RING_SIZE);
+    portEXIT_CRITICAL(&s_ring_mux);
     if (!msg.rtr && gdBlkxC6OnCanRx(msg.bus, msg.id, msg.data, msg.dlc, msg.extd)) {
       continue;
     }
@@ -783,22 +802,23 @@ bool gunkdong_twai_rx_pop(GunkCanMsg &out_msg) {
 }
 
 void gunkdong_twai_rx_clear(uint8_t bus) {
+  portENTER_CRITICAL(&s_ring_mux);
   if (bus == 0xFF) {
     s_rx_tail = s_rx_head;
+    portEXIT_CRITICAL(&s_ring_mux);
     return;
   }
-  // Filter ring in-place to preserve frames belonging to the other bus
-  GunkCanMsg kept[64];
-  uint8_t kept_cnt = 0;
-  GunkCanMsg m;
-  while (gunkdong_twai_rx_pop(m)) {
-    if (m.bus != bus && kept_cnt < 64) {
-      kept[kept_cnt++] = m;
+  uint16_t rd = s_rx_tail, wr = s_rx_tail;
+  const uint16_t hd = s_rx_head;
+  while (rd != hd) {
+    if (s_rx_ring[rd].bus != bus) {
+      if (wr != rd) { s_rx_ring[wr] = s_rx_ring[rd]; }
+      wr = (uint16_t)((wr + 1U) % RX_RING_SIZE);
     }
+    rd = (uint16_t)((rd + 1U) % RX_RING_SIZE);
   }
-  for (uint8_t i = 0; i < kept_cnt; ++i) {
-    rx_ring_push_isr(kept[i]);
-  }
+  s_rx_head = wr;
+  portEXIT_CRITICAL(&s_ring_mux);
 }
 
 void gunkdong_twai_service() {

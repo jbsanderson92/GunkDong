@@ -350,6 +350,7 @@ void feed_idle_detector(uint8_t b) {
           s_detect_buf[k + 3U] == GD_COBS_MAGIC2) {
         gunkdong_cobs_reset();
         switch_usb_protocol(PROTO_COBS_NATIVE);
+        gunkdong_twai_set_host_active(true);
         gunkdong_cobs_process_encoded_frame(&s_detect_buf[k], enc_len - k, GD_COBS_SINK_USB);
         return;
       }
@@ -593,6 +594,8 @@ void boot_diag_check_reset_reason() {
 
 } // namespace
 
+SET_LOOP_TASK_STACK_SIZE(16384);
+
 void setup() {
   // Silence ESP-IDF log output so zero debug printf noise ever touches USB Serial!
   esp_log_level_set("*", ESP_LOG_NONE);
@@ -609,8 +612,8 @@ void setup() {
   pinMode(PIN_FACTORY_RESET_BTN, INPUT_PULLUP);
 
   // 2. Configure ESP32-C6 Hardware USB Serial/JTAG CDC with 8 KB non-blocking buffers
-  Serial.setRxBufferSize(16384);
-  Serial.setTxBufferSize(24576);
+  Serial.setRxBufferSize(8192);
+  Serial.setTxBufferSize(8192);
   Serial.setDebugOutput(false);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);
@@ -682,7 +685,9 @@ void loop() {
       const uint32_t now_ms = millis();
       if (s_usb_drop_since_ms == 0U) {
         s_usb_drop_since_ms = (now_ms == 0U) ? 1U : now_ms;
-      } else if ((uint32_t)(now_ms - s_usb_drop_since_ms) >= 350U) {
+      } else if ((uint32_t)(now_ms - s_usb_drop_since_ms) >= 350U &&
+                 (s_usb_proto != PROTO_COBS_NATIVE || s_last_usb_rx_ms == 0U ||
+                  (uint32_t)(now_ms - s_last_usb_rx_ms) >= 4500UL)) {
         s_was_usb_connected = false;
         s_usb_drop_since_ms = 0U;
         switch_usb_protocol(PROTO_IDLE_DETECT);
@@ -700,7 +705,7 @@ void loop() {
   } else if (s_usb_proto == PROTO_COBS_NATIVE && !gunkdong_powerloss_is_armed() &&
              !gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS) &&
              s_last_usb_rx_ms != 0U &&
-             (uint32_t)(millis() - s_last_usb_rx_ms) > (Serial.isConnected() ? 5000UL : 1200UL)) {
+             (uint32_t)(millis() - s_last_usb_rx_ms) > 5000UL) {
     s_was_usb_connected = false;
     s_usb_drop_since_ms = 0U;
     switch_usb_protocol(PROTO_IDLE_DETECT);
