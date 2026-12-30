@@ -21,8 +21,14 @@ void zero_disabled_config(GdAutonomousConfig &c) {
 
 void gunkdong_autonomous_init() {
   Preferences prefs;
+  if (prefs.begin("gd_auto", true)) {
+    const bool already_wiped = (prefs.getUChar("wiped", 0U) == 1U);
+    prefs.end();
+    if (already_wiped) { return; }
+  }
   if (prefs.begin("gd_auto", false)) {
-    prefs.clear(); // Wipe any legacy pre-v2.4.5 autonomous bus-spoofing flags from C6 NVS
+    prefs.clear();
+    prefs.putUChar("wiped", 1U);
     prefs.end();
   }
 }

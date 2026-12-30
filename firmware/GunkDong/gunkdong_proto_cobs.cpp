@@ -168,7 +168,19 @@ void send_cobs_packet_to(GdCobsSink sink, uint8_t cmd, uint8_t seq,
       gunkdong_ble_cobs_write(s_tx_enc, enc_len + 1U);
     }
   } else {
-    Serial.write(s_tx_enc, enc_len + 1U);
+    const size_t wire_len = enc_len + 1U;
+    int avail = Serial.availableForWrite();
+    if ((size_t)avail < wire_len && Serial.isConnected()) {
+      // Tier 1 VIP drain: wait up to 120 ms (480 x 250 us) for host SD-write pause to clear
+      for (uint16_t w = 0U; w < 480U && (size_t)avail < wire_len && Serial.isConnected(); ++w) {
+        delayMicroseconds(250);
+        avail = Serial.availableForWrite();
+      }
+    }
+    // Atomic COBS write: enqueue complete frame with trailing 0x00 delimiter only
+    if ((size_t)avail >= wire_len) {
+      Serial.write(s_tx_enc, wire_len);
+    }
   }
   if (s_cobs_tx_mtx != nullptr) {
     xSemaphoreGive(s_cobs_tx_mtx);
@@ -1034,6 +1046,27 @@ void gunkdong_cobs_on_can_rx(const GunkCanMsg &msg) {
   }
   const bool consumed_isotp = gdBlkxC6OwnsBus(msg.bus) ? true : gunkdong_isotp_on_can_rx(msg);
   if (msg.bus < CAN_BUS_COUNT && s_stream_raw[msg.bus] && !consumed_isotp) {
+    if (s_active_sink == GD_COBS_SINK_USB) {
+      // Tier 1 (Highest, 0..24 KB): Commands, Heartbeats, Status, BLKX, K-Line & 4,095 B ISO-TP
+      // Tier 2 (High, >= 6 KB free): Diag IDs, 0x646 80-frame CIM burst, UUDT 0x540..55F, Immo 0x480/488, 0x380, ISM
+      // Tier 3 (Lowest, >= 10 KB free): Repeating P-Bus/I-Bus gauge broadcasts shed first during host SD stalls
+      const bool tier2_diag =
+          (!msg.extd) &&
+          (msg.id == 0x060U || msg.id == 0x090U ||
+           (msg.id >= 0x100U && msg.id <= 0x102U) ||
+           (msg.id >= 0x140U && msg.id <= 0x16FU) ||
+           (msg.id >= 0x200U && msg.id <= 0x27FU) ||
+           msg.id == 0x380U ||
+           msg.id == 0x480U || msg.id == 0x488U ||
+           (msg.id >= 0x540U && msg.id <= 0x55FU) ||
+           (msg.id >= 0x5E0U && msg.id <= 0x5FFU) ||
+           (msg.id >= 0x640U && msg.id <= 0x65FU) ||
+           (msg.id >= 0x7D0U && msg.id <= 0x7FFU));
+      const int min_free = tier2_diag ? 6144 : 10240;
+      if (Serial.availableForWrite() < min_free) {
+        return;
+      }
+    }
     GunkRawCanFrame rf;
     rf.bus = msg.bus;
     rf.flags = (uint8_t)((msg.extd ? 0x01U : 0x00U) | (msg.rtr ? 0x02U : 0x00U));

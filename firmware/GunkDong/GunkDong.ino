@@ -1,3 +1,4 @@
+#include <esp_system.h>
 /*
  * ============================================================================
  *  GunkDong(TM) v2.0 - Dual-CAN (P-Bus + SW-CAN I-Bus), Dual K-Line, BLE 5.0,
@@ -226,8 +227,18 @@ GdActiveMode gunkdong_get_effective_mode() {
 
 namespace {
 
+uint32_t s_ble_wake_hold_ms = 0U;
+
 void sync_mode_to_subsystems() {
   const GdActiveMode eff = gunkdong_get_effective_mode();
+  const bool ble_handshaking = (s_ble_wake_hold_ms != 0U) &&
+                               ((uint32_t)(millis() - s_ble_wake_hold_ms) < 3000UL);
+  const bool keep_can_on = (eff != GD_MODE_IDLE) ||
+                           ble_handshaking ||
+                           gunkdong_powerloss_is_armed() ||
+                           gdBlkxC6OwnsBus(CAN_BUS_PBUS) ||
+                           gdBlkxC6OwnsBus(CAN_BUS_IBUS);
+  gunkdong_twai_set_host_active(keep_can_on);
   gunkdong_led_set_active_mode(eff);
   gunkdong_led_set_host_linked(eff != GD_MODE_IDLE);
   gunkdong_autonomous_set_active_mode(eff);
@@ -333,29 +344,38 @@ void feed_idle_detector(uint8_t b) {
   // 3. Check COBS_NATIVE frame delimiter (0x00) with [code, 0xA5, 'G', 'D'] signature
   if (b == 0x00U) {
     const size_t enc_len = s_detect_len - 1U;
-    if (enc_len >= 10U &&
-        s_detect_buf[1] == GD_COBS_MAGIC0 &&
-        s_detect_buf[2] == GD_COBS_MAGIC1 &&
-        s_detect_buf[3] == GD_COBS_MAGIC2) {
-      gunkdong_cobs_reset();
-      switch_usb_protocol(PROTO_COBS_NATIVE);
-      gunkdong_cobs_process_encoded_frame(s_detect_buf, enc_len, GD_COBS_SINK_USB);
-      return;
+    for (size_t k = 0U; k + 10U <= enc_len; ++k) {
+      if (s_detect_buf[k + 1U] == GD_COBS_MAGIC0 &&
+          s_detect_buf[k + 2U] == GD_COBS_MAGIC1 &&
+          s_detect_buf[k + 3U] == GD_COBS_MAGIC2) {
+        gunkdong_cobs_reset();
+        switch_usb_protocol(PROTO_COBS_NATIVE);
+        gunkdong_cobs_process_encoded_frame(&s_detect_buf[k], enc_len - k, GD_COBS_SINK_USB);
+        return;
+      }
     }
     s_detect_len = 0;
     return;
   }
 
-  // Wait for 0x00 if accumulating a COBS frame
-  if (s_detect_len >= 4U &&
-      s_detect_buf[1] == GD_COBS_MAGIC0 &&
-      s_detect_buf[2] == GD_COBS_MAGIC1 &&
-      s_detect_buf[3] == GD_COBS_MAGIC2) {
-    return;
+  // Wait for 0x00 if accumulating a COBS frame anywhere in s_detect_buf
+  for (size_t k = 0U; k + 4U <= s_detect_len; ++k) {
+    if (s_detect_buf[k + 1U] == GD_COBS_MAGIC0 &&
+        s_detect_buf[k + 2U] == GD_COBS_MAGIC1 &&
+        s_detect_buf[k + 3U] == GD_COBS_MAGIC2) {
+      return;
+    }
   }
 
-  // 4. Check '\r'-terminated ASCII command (ELM327/STN vs SLCAN)
+  // 4. Check '\r'-terminated ASCII command (strictly pure printable ASCII — reject binary noise)
   if (b == '\r') {
+    for (size_t i = 0U; i + 1U < s_detect_len; ++i) {
+      const uint8_t ch = s_detect_buf[i];
+      if ((ch < 0x20U && ch != '\t' && ch != '\n' && ch != '\r') || ch > 0x7EU) {
+        s_detect_len = 0;
+        return;
+      }
+    }
     char ascii_line[128];
     size_t alen = 0;
     for (size_t i = 0; i + 1U < s_detect_len && alen + 1U < sizeof(ascii_line); ++i) {
@@ -474,6 +494,11 @@ void process_usb_rx() {
 void process_ble_rx() {
   // 1. Native GunkDiag COBS over BLE 5.0 (strictly gated by gunkdong_ble_cobs_peer_authorized()
   // inside GD_COBS_SINK_BLE so unauthorized peers can ONLY exchange HELLO / auth handshakes)
+  if (gunkdong_ble_cobs_available() > 0) {
+    const uint32_t nw = millis();
+    s_ble_wake_hold_ms = (nw != 0U) ? nw : 1U;
+    gunkdong_twai_set_host_active(true);
+  }
   int budget = 4096;
   while (budget-- > 0 && gunkdong_ble_cobs_available() > 0) {
     const int ch = gunkdong_ble_cobs_read();
@@ -485,6 +510,9 @@ void process_ble_rx() {
   // 2. Toggleable Mobile ELM-BLE (0xFFF0) when no USB protocol or BLE COBS session is active
   if (s_usb_proto == PROTO_IDLE_DETECT && !gunkdong_ble_is_cobs_active() &&
       gunkdong_ble_elm_available() > 0) {
+    const uint32_t nw = millis();
+    s_ble_wake_hold_ms = (nw != 0U) ? nw : 1U;
+    gunkdong_twai_set_host_active(true);
     gunkdong_elm_set_tx_sink(gunkdong_ble_elm_write);
     int ebudget = 256;
     while (ebudget-- > 0 && gunkdong_ble_elm_available() > 0) {
@@ -498,7 +526,7 @@ void process_ble_rx() {
 
 void route_incoming_can_frames() {
   GunkCanMsg msg;
-  int budget = 128;
+  int budget = 256;
   while (budget-- > 0 && gunkdong_twai_rx_pop(msg)) {
     // Always feed passive classifier, diagnostic auto-pause sniffer, and power-loss tracker
     gunkdong_vehicle_on_can_rx(msg);
@@ -543,19 +571,46 @@ uint16_t hal_blkx_vbat_mv() {
   return adc_pop ? mv : 0U;
 }
 
+void boot_diag_rgb(uint8_t r, uint8_t g, uint8_t b, uint32_t hold_ms) {
+  rgbLedWrite(PIN_STATUS_RGB, r, g, b);
+  if (hold_ms > 0U) { delay(hold_ms); }
+}
+
+void boot_diag_check_reset_reason() {
+  const esp_reset_reason_t rr = esp_reset_reason();
+  if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) {
+    for (uint8_t i = 0; i < 8U; ++i) {
+      boot_diag_rgb(200, 0, 0, 120);
+      boot_diag_rgb(0, 40, 220, 120);
+    }
+  } else if (rr == ESP_RST_BROWNOUT) {
+    for (uint8_t i = 0; i < 8U; ++i) {
+      boot_diag_rgb(200, 0, 0, 120);
+      boot_diag_rgb(180, 180, 180, 120);
+    }
+  }
+}
+
 } // namespace
 
 void setup() {
   // Silence ESP-IDF log output so zero debug printf noise ever touches USB Serial!
   esp_log_level_set("*", ESP_LOG_NONE);
+  pinMode(PIN_SWCAN_M0, OUTPUT);
+  pinMode(PIN_SWCAN_M1, OUTPUT);
+  digitalWrite(PIN_SWCAN_M0, LOW);
+  digitalWrite(PIN_SWCAN_M1, LOW);
+  boot_diag_rgb(160, 0, 0, 300);
+  boot_diag_check_reset_reason();
+  boot_diag_rgb(160, 0, 0, 0);
 
   // 1. Glitch-free Dual K-Line boot init FIRST (holds EN7=LOW & EN8=LOW, TX=HIGH)
   gunkdong_kline_boot_init();
   pinMode(PIN_FACTORY_RESET_BTN, INPUT_PULLUP);
 
   // 2. Configure ESP32-C6 Hardware USB Serial/JTAG CDC with 8 KB non-blocking buffers
-  Serial.setRxBufferSize(8192);
-  Serial.setTxBufferSize(8192);
+  Serial.setRxBufferSize(16384);
+  Serial.setTxBufferSize(24576);
   Serial.setDebugOutput(false);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);
@@ -582,6 +637,7 @@ void setup() {
   gunkdong_elm_init();
   gunkdong_gvret_init();
   gunkdong_slcan_init();
+  boot_diag_rgb(160, 95, 0, 250);
   gunkdong_ble_init();
 
   GdBlkxC6Hal blkx_hal = {};
@@ -594,6 +650,10 @@ void setup() {
 
   s_was_usb_connected = Serial.isConnected();
   sync_mode_to_subsystems();
+  boot_diag_rgb(0, 170, 0, 110);
+  boot_diag_rgb(0, 0, 0, 80);
+  boot_diag_rgb(0, 170, 0, 110);
+  boot_diag_rgb(0, 0, 0, 50);
 }
 
 void loop() {
@@ -601,6 +661,7 @@ void loop() {
   // Instant USB disconnect catch for Black-Box Power-Loss Engine + protocol reset
   if (s_usb_bus_reset_flag) {
     s_usb_bus_reset_flag = false;
+    s_detect_len = 0;
     s_was_usb_connected = false;
     s_usb_drop_since_ms = 0;
     if (!gunkdong_ble_is_cobs_active()) {
@@ -637,6 +698,7 @@ void loop() {
       (uint32_t)(millis() - s_last_usb_rx_ms) > USB_ASCII_IDLE_TIMEOUT_MS) {
     switch_usb_protocol(PROTO_IDLE_DETECT);
   } else if (s_usb_proto == PROTO_COBS_NATIVE && !gunkdong_powerloss_is_armed() &&
+             !gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS) &&
              s_last_usb_rx_ms != 0U &&
              (uint32_t)(millis() - s_last_usb_rx_ms) > (Serial.isConnected() ? 5000UL : 1200UL)) {
     s_was_usb_connected = false;

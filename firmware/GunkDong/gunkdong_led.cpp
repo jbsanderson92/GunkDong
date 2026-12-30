@@ -532,7 +532,7 @@ void gunkdong_led_service() {
   s_last_update_ms = now;
 
   // Latch parked-car eligibility only if OBD Pin 16 VBAT (>= 9.0V) was active alongside real CAN traffic
-  if (s_real_can_seen_boot && !s_car_vbat_can_seen &&
+  if ((s_real_can_seen_boot || !s_host_linked) && !s_car_vbat_can_seen &&
       (s_last_vbat_sample_ms == 0U || (uint32_t)(now - s_last_vbat_sample_ms) >= kVbatSamplePeriodMs)) {
     s_last_vbat_sample_ms = (now != 0U) ? now : 1U;
     if (sample_obd_vbat_mv() >= kParkedVbatMinMv) {

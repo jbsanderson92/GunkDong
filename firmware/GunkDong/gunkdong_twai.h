@@ -58,6 +58,8 @@ enum GdTwaiTxStatus : uint8_t {
 };
 
 bool gunkdong_twai_init();
+void gunkdong_twai_set_host_active(bool active);
+bool gunkdong_twai_is_host_active();
 bool gunkdong_twai_reconfig(uint8_t bus, uint32_t bitrate, bool listen_only, bool enabled = true);
 bool gunkdong_twai_set_filter(uint8_t bus, uint32_t id, uint32_t mask, bool is_ext);
 
