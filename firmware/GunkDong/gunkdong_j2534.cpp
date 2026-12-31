@@ -202,6 +202,72 @@ uint32_t s_pkt_last_ms = 0;
 uint8_t  s_tx_pkt[MAX_RPC_PKT];
 uint8_t  s_atz_idx     = 0;
 bool     s_j2534_closed_to_idle = false;
+bool     s_j2534_device_open    = false;
+
+static constexpr size_t J2534_USB_TX_Q_CAP       = 16384U;
+static constexpr size_t J2534_USB_RSP_RESERVE_B  = 4352U;
+uint8_t  s_j2534_tx_q[J2534_USB_TX_Q_CAP];
+size_t   s_j2534_tx_head = 0U;
+size_t   s_j2534_tx_tail = 0U;
+
+bool any_j2534_channel_active() {
+  for (uint8_t i = 0; i < MAX_CHANNELS; ++i) {
+    if (s_channels[i].active) return true;
+  }
+  return false;
+}
+
+size_t j2534_tx_q_used() {
+  return (s_j2534_tx_head >= s_j2534_tx_tail)
+             ? (s_j2534_tx_head - s_j2534_tx_tail)
+             : (J2534_USB_TX_Q_CAP - (s_j2534_tx_tail - s_j2534_tx_head));
+}
+
+size_t j2534_tx_q_free() {
+  return (J2534_USB_TX_Q_CAP - 1U) - j2534_tx_q_used();
+}
+
+void pump_j2534_usb_tx() {
+  int budget = 32;
+  while (budget-- > 0 && s_j2534_tx_tail != s_j2534_tx_head) {
+    const int avail = Serial.availableForWrite();
+    if (avail <= 0) break;
+    const size_t contig = (s_j2534_tx_head >= s_j2534_tx_tail)
+                              ? (s_j2534_tx_head - s_j2534_tx_tail)
+                              : (J2534_USB_TX_Q_CAP - s_j2534_tx_tail);
+    const size_t chunk = (contig < (size_t)avail) ? contig : (size_t)avail;
+    if (chunk == 0U) break;
+    const size_t wr = Serial.write(&s_j2534_tx_q[s_j2534_tx_tail], chunk);
+    if (wr == 0U) break;
+    s_j2534_tx_tail = (s_j2534_tx_tail + wr) % J2534_USB_TX_Q_CAP;
+  }
+}
+
+bool enqueue_j2534_usb_tx(const uint8_t *data, size_t len, bool is_sync_rsp) {
+  if (data == nullptr || len == 0U || len >= J2534_USB_TX_Q_CAP) return false;
+  pump_j2534_usb_tx();
+  const size_t guard = is_sync_rsp ? 0U : J2534_USB_RSP_RESERVE_B;
+  if (is_sync_rsp && j2534_tx_q_free() < len) {
+    const uint32_t t0 = millis();
+    while (j2534_tx_q_free() < len && (uint32_t)(millis() - t0) < 40UL) {
+      pump_j2534_usb_tx();
+      delayMicroseconds(100);
+    }
+  }
+  if (j2534_tx_q_free() < (len + guard)) {
+    return false;
+  }
+  const size_t first = ((J2534_USB_TX_Q_CAP - s_j2534_tx_head) < len)
+                           ? (J2534_USB_TX_Q_CAP - s_j2534_tx_head)
+                           : len;
+  memcpy(&s_j2534_tx_q[s_j2534_tx_head], data, first);
+  if (len > first) {
+    memcpy(&s_j2534_tx_q[0], data + first, len - first);
+  }
+  s_j2534_tx_head = (s_j2534_tx_head + len) % J2534_USB_TX_Q_CAP;
+  pump_j2534_usb_tx();
+  return true;
+}
 
 bool try_send_async_rx_event(uint32_t ch_id, uint32_t proto_id, uint32_t rx_status,
                              uint32_t ts_us, const uint8_t *data, uint16_t len) {
@@ -210,7 +276,8 @@ bool try_send_async_rx_event(uint32_t ch_id, uint32_t proto_id, uint32_t rx_stat
   if (total > sizeof(s_tx_pkt)) {
     return false;
   }
-  if ((size_t)Serial.availableForWrite() < total) {
+  pump_j2534_usb_tx();
+  if (j2534_tx_q_free() < (total + J2534_USB_RSP_RESERVE_B)) {
     return false; // Backpressure fallback: queue locally and flush in gunkdong_j2534_service()
   }
 
@@ -240,8 +307,7 @@ bool try_send_async_rx_event(uint32_t ch_id, uint32_t proto_id, uint32_t rx_stat
   const uint16_t crc = gunkdong_crc16_ccitt(s_tx_pkt, (uint32_t)off);
   s_tx_pkt[off]     = (uint8_t)(crc & 0xFFU);
   s_tx_pkt[off + 1] = (uint8_t)((crc >> 8) & 0xFFU);
-  Serial.write(s_tx_pkt, total);
-  return true;
+  return enqueue_j2534_usb_tx(s_tx_pkt, total, false);
 }
 
 void enqueue_or_push_rx_msg(uint32_t ch_id, uint32_t proto_id, uint32_t rx_status,
@@ -393,7 +459,7 @@ void send_j2534_rsp(uint8_t orig_op, uint8_t seq, int32_t err, uint32_t detail,
   const uint16_t crc = gunkdong_crc16_ccitt(s_tx_pkt, sizeof(hdr) + payload_len);
   s_tx_pkt[sizeof(hdr) + payload_len]     = (uint8_t)(crc & 0xFFU);
   s_tx_pkt[sizeof(hdr) + payload_len + 1] = (uint8_t)((crc >> 8) & 0xFFU);
-  Serial.write(s_tx_pkt, total);
+  (void)enqueue_j2534_usb_tx(s_tx_pkt, total, true);
 }
 
 uint32_t parse_be32(const uint8_t *p) {
@@ -448,10 +514,11 @@ void sync_isotp_from_channel(const J2534Channel &ch, uint32_t tx_id) {
   icfg.fc_bs       = ch.fc_bs;
   icfg.fc_stmin    = ch.fc_stmin;
   icfg.tx_id       = tx_id;
-  icfg.fc_tx_id    = tx_id;
+  icfg.fc_tx_id    = (tx_id == 0x7DFUL || tx_id == 0x101UL) ? 0UL : tx_id;
 
   icfg.rx_id   = 0U;
   icfg.rx_mask = 0U;
+  bool matched_exact = false;
   for (uint8_t i = 0; i < MAX_FILTERS_PER_CH; ++i) {
     const J2534FilterSlot &f = ch.filters[i];
     if (f.active && f.type == 3UL && f.mask_len >= 4U) {
@@ -460,8 +527,47 @@ void sync_isotp_from_channel(const J2534Channel &ch, uint32_t tx_id) {
         icfg.rx_mask  = parse_be32(f.mask);
         icfg.rx_id    = parse_be32(f.pattern);
         icfg.fc_tx_id = fc_id;
+        matched_exact = true;
         break;
       }
+    }
+  }
+  if (!matched_exact) {
+    // Union all active FLOW_CONTROL_FILTER patterns on this channel (handles functional 0x7DF / 0x101)
+    bool any_fc = false;
+    uint32_t u_pat = 0UL, u_msk = 0xFFFFFFFFUL;
+    for (uint8_t i = 0; i < MAX_FILTERS_PER_CH; ++i) {
+      const J2534FilterSlot &f = ch.filters[i];
+      if (f.active && f.type == 3UL && f.mask_len >= 4U) {
+        const uint32_t fm = parse_be32(f.mask);
+        const uint32_t fp = parse_be32(f.pattern) & fm;
+        if (!any_fc) {
+          u_pat  = fp;
+          u_msk  = fm;
+          any_fc = true;
+        } else {
+          const uint32_t diff = u_pat ^ fp;
+          u_msk = (u_msk & fm) & ~diff;
+          u_pat &= u_msk;
+        }
+      }
+    }
+    if (any_fc && u_msk != 0UL) {
+      icfg.rx_id    = u_pat;
+      icfg.rx_mask  = u_msk;
+      icfg.fc_tx_id = 0UL;
+    } else if (!icfg.is_ext && tx_id == 0x7DFUL) {
+      icfg.rx_id    = 0x7E8UL;
+      icfg.rx_mask  = 0x7F8UL;
+      icfg.fc_tx_id = 0UL;
+    } else if (!icfg.is_ext && tx_id == 0x101UL) {
+      icfg.rx_id    = 0x640UL;
+      icfg.rx_mask  = 0x7E0UL;
+      icfg.fc_tx_id = 0UL;
+    } else {
+      // Never leave rx_mask==0 wildcard active on live car CAN broadcasts!
+      icfg.rx_id   = 0x1FFFFFFFUL;
+      icfg.rx_mask = 0x1FFFFFFFUL;
     }
   }
   gunkdong_isotp_configure(icfg);
@@ -528,6 +634,8 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
 
   switch (hdr.op) {
     case J2534_OP_OPEN: {
+      s_j2534_device_open    = true;
+      s_j2534_closed_to_idle = false;
       send_j2534_rsp(hdr.op, hdr.seq, J2534_STATUS_NOERROR, 1UL);
       break;
     }
@@ -536,6 +644,11 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
       gunkdong_kline_close();
       gunkdong_j2534_reset();
       send_j2534_rsp(hdr.op, hdr.seq, J2534_STATUS_NOERROR, 0UL);
+      const uint32_t t_flush = millis();
+      while (s_j2534_tx_tail != s_j2534_tx_head && (uint32_t)(millis() - t_flush) < 20UL) {
+        pump_j2534_usb_tx();
+        delayMicroseconds(100);
+      }
       s_j2534_closed_to_idle = true;
       break;
     }
@@ -629,7 +742,8 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
         break;
       }
 
-      ch.active = true;
+      ch.active           = true;
+      s_j2534_device_open = true;
       send_j2534_rsp(hdr.op, hdr.seq, J2534_STATUS_NOERROR, ch.channel_id);
       break;
     }
@@ -1331,6 +1445,9 @@ void gunkdong_j2534_init() {
 }
 
 void gunkdong_j2534_reset() {
+  s_j2534_device_open = false;
+  s_j2534_tx_head     = 0U;
+  s_j2534_tx_tail     = 0U;
   memset(s_channels, 0, sizeof(s_channels));
   memset(s_periodics, 0, sizeof(s_periodics));
   s_rx_head = 0;
@@ -1362,17 +1479,25 @@ bool gunkdong_j2534_process_packet(const uint8_t *pkt, size_t len) {
   return true;
 }
 
+bool gunkdong_j2534_is_open() {
+  return s_j2534_device_open || any_j2534_channel_active();
+}
+
 bool gunkdong_j2534_feed_byte(uint8_t b) {
-  // Hot-escape "\rATZ\r" back to ELM327 if user opens an ELM tool after J2534
-  static const char kAtz[5] = {'\r', 'A', 'T', 'Z', '\r'};
-  const char up = (b >= 'a' && b <= 'z') ? (char)(b - 32) : (char)b;
-  if (s_pkt_len == 0 && up == kAtz[s_atz_idx]) {
-    if (++s_atz_idx == 5U) {
-      s_atz_idx = 0;
-      return true;
+  // Hot-escape "\rATZ\r" is disabled whenever J2534 is open so binary flash payloads cannot trigger it
+  if (!gunkdong_j2534_is_open()) {
+    static const char kAtz[5] = {'\r', 'A', 'T', 'Z', '\r'};
+    const char up = (b >= 'a' && b <= 'z') ? (char)(b - 32) : (char)b;
+    if (s_pkt_len == 0 && up == kAtz[s_atz_idx]) {
+      if (++s_atz_idx == 5U) {
+        s_atz_idx = 0;
+        return true;
+      }
+    } else {
+      s_atz_idx = (s_pkt_len == 0 && up == '\r') ? 1U : 0U;
     }
   } else {
-    s_atz_idx = (s_pkt_len == 0 && up == '\r') ? 1U : 0U;
+    s_atz_idx = 0U;
   }
 
   const uint32_t now_ms = millis();
@@ -1450,6 +1575,7 @@ void gunkdong_j2534_on_can_rx(const GunkCanMsg &msg) {
 }
 
 void gunkdong_j2534_service() {
+  pump_j2534_usb_tx();
   gunkdong_isotp_service();
   pump_kline_rx_frames();
   flush_queued_async_rx();

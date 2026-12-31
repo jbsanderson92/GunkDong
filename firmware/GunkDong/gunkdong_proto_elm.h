@@ -31,3 +31,4 @@ ElmEscape gunkdong_elm_feed_byte(uint8_t b,
 void gunkdong_elm_execute_line(const char *raw_line);
 void gunkdong_elm_on_can_rx(const GunkCanMsg &msg);
 void gunkdong_elm_service();
+bool gunkdong_elm_is_monitoring();

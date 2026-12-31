@@ -29,3 +29,4 @@ enum SlcanEscape : uint8_t {
 SlcanEscape gunkdong_slcan_feed_byte(uint8_t b, char *out_elm_line, size_t max_elm_len);
 void gunkdong_slcan_process_line(const char *line);
 void gunkdong_slcan_on_can_rx(const GunkCanMsg &msg);
+bool gunkdong_slcan_is_open();

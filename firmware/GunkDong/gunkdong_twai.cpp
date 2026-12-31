@@ -276,7 +276,7 @@ bool IRAM_ATTR on_twai_tx_done_isr(twai_node_handle_t handle,
       }
     }
     if (!edata->is_tx_success) {
-      ctx->err_pulse_pending = true;
+      if (gunkdong_peek_vbat_mv() >= 8000U) { ctx->err_pulse_pending = true; }
       ctx->tx_fail_recovery_pending = true;
       ctx->tx_fail_ms = (uint32_t)(xTaskGetTickCountFromISR() * portTICK_PERIOD_MS);
     } else {
@@ -344,7 +344,7 @@ bool IRAM_ATTR on_twai_state_change_isr(twai_node_handle_t handle,
   if (ctx != nullptr && edata != nullptr) {
     if (edata->new_sta == TWAI_ERROR_BUS_OFF) {
       ctx->bus_off_latched = true;
-      ctx->err_pulse_pending = true;
+      if (gunkdong_peek_vbat_mv() >= 8000U) { ctx->err_pulse_pending = true; }
     } else if (edata->new_sta == TWAI_ERROR_ACTIVE) {
       ctx->bus_off_latched = false;
     }
@@ -367,7 +367,7 @@ bool on_twai_error_isr(twai_node_handle_t handle,
       }
     }
     if (tx_active) {
-      ctx->err_pulse_pending = true;
+      if (gunkdong_peek_vbat_mv() >= 8000U) { ctx->err_pulse_pending = true; }
     }
   }
   return false;
@@ -646,7 +646,7 @@ GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr
   if (twai_node_get_info(ctx.handle, &st, nullptr) == ESP_OK) {
     if (ctx.bus_off_latched || st.state == TWAI_ERROR_BUS_OFF) {
       (void)create_and_start_bus(ctx);
-      gunkdong_led_pulse_error(150);
+      if (gunkdong_peek_vbat_mv() >= 8000U) { gunkdong_led_pulse_error(150); }
       return unlock_and_return(GD_TWAI_TX_BUS_OFF);
     }
     if (st.state == TWAI_ERROR_PASSIVE && !ctx.valid_rx_seen) {
@@ -657,7 +657,7 @@ GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr
     }
   } else if (ctx.bus_off_latched) {
     (void)create_and_start_bus(ctx);
-    gunkdong_led_pulse_error(150);
+    if (gunkdong_peek_vbat_mv() >= 8000U) { gunkdong_led_pulse_error(150); }
     return unlock_and_return(GD_TWAI_TX_BUS_OFF);
   }
 
@@ -726,7 +726,7 @@ GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr
         if (twai_node_get_info(ctx.handle, &st, nullptr) == ESP_OK &&
             st.state == TWAI_ERROR_BUS_OFF) {
           (void)create_and_start_bus(ctx);
-          gunkdong_led_pulse_error(150);
+          if (gunkdong_peek_vbat_mv() >= 8000U) { gunkdong_led_pulse_error(150); }
           return unlock_and_return(GD_TWAI_TX_BUS_OFF);
         }
         gunkdong_led_pulse_can();
@@ -743,7 +743,7 @@ GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr
       if (twai_node_get_info(ctx.handle, &st, nullptr) == ESP_OK) {
         if (ctx.bus_off_latched || st.state == TWAI_ERROR_BUS_OFF) {
           (void)create_and_start_bus(ctx);
-          gunkdong_led_pulse_error(150);
+          if (gunkdong_peek_vbat_mv() >= 8000U) { gunkdong_led_pulse_error(150); }
           return unlock_and_return(GD_TWAI_TX_BUS_OFF);
         }
         if (st.state == TWAI_ERROR_PASSIVE) {
@@ -831,7 +831,7 @@ void gunkdong_twai_service() {
     }
     if (ctx.err_pulse_pending) {
       ctx.err_pulse_pending = false;
-      gunkdong_led_pulse_error(150);
+      if (gunkdong_peek_vbat_mv() >= 8000U) { gunkdong_led_pulse_error(150); }
     }
 
     if (ctx.mtx != nullptr && xSemaphoreTake(ctx.mtx, 0) != pdTRUE) {
@@ -948,6 +948,7 @@ bool gunkdong_swcan_hvwu_pulse(uint32_t wake_id, uint16_t pulse_ms, uint16_t set
 
   // Ensure TWAI1 is running at 33.333 kbps Normal timing for GMW3089 wake frame
   if (!gunkdong_twai_is_enabled(CAN_BUS_IBUS) ||
+      gunkdong_twai_is_listen_only(CAN_BUS_IBUS) ||
       gunkdong_twai_get_bitrate(CAN_BUS_IBUS) != IBUS_NORMAL_BITRATE) {
     gunkdong_twai_reconfig(CAN_BUS_IBUS, IBUS_NORMAL_BITRATE, false, true);
   }

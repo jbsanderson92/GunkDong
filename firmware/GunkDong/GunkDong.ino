@@ -493,6 +493,10 @@ void process_usb_rx() {
 }
 
 void process_ble_rx() {
+  // Wired USB-C protocols (J2534, COBS, GVRET, SLCAN, ELM327) hold exclusive bus & ISO-TP ownership
+  if (s_usb_proto != PROTO_IDLE_DETECT) {
+    return;
+  }
   // 1. Native GunkDiag COBS over BLE 5.0 (strictly gated by gunkdong_ble_cobs_peer_authorized()
   // inside GD_COBS_SINK_BLE so unauthorized peers can ONLY exchange HELLO / auth handshakes)
   if (gunkdong_ble_cobs_available() > 0) {
@@ -563,6 +567,10 @@ void route_incoming_can_frames() {
 }
 
 bool hal_blkx_can_send(uint8_t bus, uint32_t can_id, const uint8_t *data, uint8_t dlc) {
+  if (bus < CAN_BUS_COUNT && (!gunkdong_twai_is_enabled(bus) || gunkdong_twai_is_listen_only(bus))) {
+    const uint32_t br = gunkdong_twai_get_bitrate(bus);
+    gunkdong_twai_reconfig(bus, br ? br : ((bus == CAN_BUS_PBUS) ? PBUS_DEFAULT_BITRATE : IBUS_NORMAL_BITRATE), false, true);
+  }
   return gunkdong_twai_tx(bus, can_id, false, false, data, dlc, 20);
 }
 
@@ -573,7 +581,13 @@ uint16_t hal_blkx_vbat_mv() {
 }
 
 void boot_diag_rgb(uint8_t r, uint8_t g, uint8_t b, uint32_t hold_ms) {
-  rgbLedWrite(PIN_STATUS_RGB, r, g, b);
+  static constexpr uint8_t GD_BOOT_RGB_CAP_PCT = 65U;
+  auto cap8 = [](uint8_t v) -> uint8_t {
+    if (v == 0U) return 0U;
+    const uint16_t sc = ((uint16_t)v * (uint16_t)GD_BOOT_RGB_CAP_PCT + 50U) / 100U;
+    return (sc == 0U) ? 1U : (uint8_t)sc;
+  };
+  rgbLedWrite(PIN_STATUS_RGB, cap8(r), cap8(g), cap8(b));
   if (hold_ms > 0U) { delay(hold_ms); }
 }
 
@@ -686,6 +700,7 @@ void loop() {
       if (s_usb_drop_since_ms == 0U) {
         s_usb_drop_since_ms = (now_ms == 0U) ? 1U : now_ms;
       } else if ((uint32_t)(now_ms - s_usb_drop_since_ms) >= 350U &&
+                 s_usb_proto != PROTO_J2534_RPC &&
                  (s_usb_proto != PROTO_COBS_NATIVE || s_last_usb_rx_ms == 0U ||
                   (uint32_t)(now_ms - s_last_usb_rx_ms) >= 4500UL)) {
         s_was_usb_connected = false;
@@ -698,7 +713,10 @@ void loop() {
   gunkdong_twai_service();
   process_usb_rx();
   // Release bench PC-USB stray ASCII latch (15 s) or unplugged USB-C OTG COBS latch (5 s)
+  const bool slcan_listening = (s_usb_proto == PROTO_SLCAN_ASCII) && gunkdong_slcan_is_open() && Serial.isConnected();
+  const bool elm_listening   = (s_usb_proto == PROTO_ELM327_STN)  && gunkdong_elm_is_monitoring() && Serial.isConnected();
   if ((s_usb_proto == PROTO_ELM327_STN || s_usb_proto == PROTO_SLCAN_ASCII) &&
+      !slcan_listening && !elm_listening &&
       s_last_usb_rx_ms != 0U &&
       (uint32_t)(millis() - s_last_usb_rx_ms) > USB_ASCII_IDLE_TIMEOUT_MS) {
     switch_usb_protocol(PROTO_IDLE_DETECT);
@@ -713,8 +731,8 @@ void loop() {
   { // gunkdong_ble_pre_rx_tick: flush pending ELM->COBS handover disconnects before ELM TX
     const bool pre_awake = gunkdong_vehicle_is_bus_awake() ||
                            gdBlkxC6OwnsBus(CAN_BUS_PBUS) || gdBlkxC6OwnsBus(CAN_BUS_IBUS);
-    const bool pre_ascii = (s_last_usb_rx_ms != 0U) &&
-                           ((uint32_t)(millis() - s_last_usb_rx_ms) <= USB_ASCII_IDLE_TIMEOUT_MS);
+    const bool pre_ascii = slcan_listening || elm_listening || ((s_last_usb_rx_ms != 0U) &&
+                           ((uint32_t)(millis() - s_last_usb_rx_ms) <= USB_ASCII_IDLE_TIMEOUT_MS));
     const bool pre_usb = (s_usb_proto == PROTO_COBS_NATIVE ||
                           s_usb_proto == PROTO_J2534_RPC   ||
                           s_usb_proto == PROTO_GVRET_BINARY) ||
@@ -725,12 +743,18 @@ void loop() {
   process_ble_rx();
   route_incoming_can_frames();
 
-  if (s_usb_proto == PROTO_COBS_NATIVE || gunkdong_ble_is_cobs_active()) {
-    gunkdong_cobs_service();
-  } else if (s_usb_proto == PROTO_J2534_RPC) {
+  if (s_usb_proto == PROTO_J2534_RPC) {
     gunkdong_j2534_service();
-  } else if (s_usb_proto == PROTO_ELM327_STN || gunkdong_ble_is_elm_active()) {
+  } else if (s_usb_proto == PROTO_COBS_NATIVE) {
+    gunkdong_cobs_service();
+  } else if (s_usb_proto == PROTO_ELM327_STN) {
     gunkdong_elm_service();
+  } else if (s_usb_proto == PROTO_IDLE_DETECT) {
+    if (gunkdong_ble_is_cobs_active()) {
+      gunkdong_cobs_service();
+    } else if (gunkdong_ble_is_elm_active()) {
+      gunkdong_elm_service();
+    }
   }
 
   gunkdong_vehicle_service();
@@ -738,8 +762,8 @@ void loop() {
   gunkdong_autonomous_service();
   const bool bus_awake = gunkdong_vehicle_is_bus_awake() ||
                          gdBlkxC6OwnsBus(CAN_BUS_PBUS) || gdBlkxC6OwnsBus(CAN_BUS_IBUS);
-  const bool usb_ascii_active = (s_last_usb_rx_ms != 0U) &&
-                                ((uint32_t)(millis() - s_last_usb_rx_ms) <= USB_ASCII_IDLE_TIMEOUT_MS);
+  const bool usb_ascii_active = slcan_listening || elm_listening || ((s_last_usb_rx_ms != 0U) &&
+                                ((uint32_t)(millis() - s_last_usb_rx_ms) <= USB_ASCII_IDLE_TIMEOUT_MS));
   const bool usb_host_active =
       (s_usb_proto == PROTO_COBS_NATIVE ||
        s_usb_proto == PROTO_J2534_RPC   ||

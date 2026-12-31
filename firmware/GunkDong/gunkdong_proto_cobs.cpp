@@ -59,6 +59,15 @@ void pump_usb_tx_q_locked() {
   }
 }
 bool       s_stream_raw[CAN_BUS_COUNT] = {false, false};
+bool       s_bench_override = false;
+
+bool is_obd_car_power_ok() {
+  if (s_bench_override) return true;
+  bool adc_pop = false;
+  const uint16_t mv = gunkdong_read_vbat_mv(&adc_pop);
+  if (!adc_pop) return true;
+  return mv >= 8000U;
+}
 uint8_t    s_evt_seq = 0;
 uint8_t    s_atz_match = 0;
 uint8_t    s_usb_zero_run = 0;
@@ -187,15 +196,18 @@ void send_cobs_packet_to(GdCobsSink sink, uint8_t cmd, uint8_t seq,
       gunkdong_ble_cobs_write(s_tx_enc, enc_len + 1U);
     }
   } else {
-    const size_t wire_len = enc_len + 1U;
+    static constexpr size_t USB_TX_CTRL_RESERVE = 8192U;
+    const bool   is_raw_can_evt = (cmd == GD_EVT_RAW_CAN_RX);
+    const size_t reserve        = is_raw_can_evt ? USB_TX_CTRL_RESERVE : 0U;
+    const size_t wire_len       = enc_len + 1U;
     pump_usb_tx_q_locked();
-    if ((USB_TX_Q_CAP - s_usb_tx_used) < wire_len) {
+    if (!is_raw_can_evt && (USB_TX_Q_CAP - s_usb_tx_used) < wire_len) {
       for (uint16_t w = 0U; w < 480U && (USB_TX_Q_CAP - s_usb_tx_used) < wire_len; ++w) {
         if ((w & 3U) == 3U) { delay(1); } else { delayMicroseconds(250); }
         pump_usb_tx_q_locked();
       }
     }
-    if ((USB_TX_Q_CAP - s_usb_tx_used) >= wire_len) {
+    if ((USB_TX_Q_CAP - s_usb_tx_used) >= (wire_len + reserve)) {
       const size_t first = ((USB_TX_Q_CAP - s_usb_tx_head) < wire_len)
                                ? (USB_TX_Q_CAP - s_usb_tx_head) : wire_len;
       memcpy(&s_usb_tx_q[s_usb_tx_head], s_tx_enc, first);
@@ -384,9 +396,29 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
-      s_stream_raw[req.bus] = (req.stream_raw != 0);
+      s_bench_override = (req.enable & 0x80U) != 0U;
+      const bool want_en = (req.enable & 0x01U) != 0U;
       const uint32_t br = (req.bitrate != 0) ? req.bitrate : gunkdong_twai_get_bitrate(req.bus);
-      const bool ok1 = gunkdong_twai_reconfig(req.bus, br, req.listen_only != 0, req.enable != 0);
+      if (!is_obd_car_power_ok()) {
+        s_stream_raw[req.bus] = false;
+        (void)gunkdong_twai_reconfig(req.bus, br, true, false);
+        if (!gunkdong_twai_is_enabled(CAN_BUS_PBUS) && !gunkdong_twai_is_enabled(CAN_BUS_IBUS)) {
+          gunkdong_swcan_set_mode(SWCAN_MODE_SLEEP, false);
+        }
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK);
+        break;
+      }
+      s_stream_raw[req.bus] = want_en && (req.stream_raw != 0);
+      // Quiet/Listen-Only bus release: drop leftover hwIsotp/$3E keepalive & idle K-Line pin
+      if (!want_en || req.listen_only != 0) {
+        if (gunkdong_isotp_get_config().enabled && gunkdong_isotp_get_config().bus == req.bus) {
+          gunkdong_isotp_init();
+        }
+        if (!s_stream_raw[0] && !s_stream_raw[1]) {
+          gunkdong_kline_close();
+        }
+      }
+      const bool ok1 = gunkdong_twai_reconfig(req.bus, br, req.listen_only != 0, want_en);
       const bool ok2 = gunkdong_twai_set_filter(req.bus, req.filter_id, req.filter_mask, req.filter_ext != 0);
       send_status_rsp(hdr.seq, hdr.cmd, (ok1 && ok2) ? GD_STATUS_OK : GD_STATUS_ERR_BAD_ARG);
       break;
@@ -399,6 +431,11 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       }
       GunkSwcanModeReq req;
       memcpy(&req, payload, sizeof(req));
+      if (!is_obd_car_power_ok()) {
+        gunkdong_swcan_set_mode(SWCAN_MODE_SLEEP, false);
+        send_status_rsp(hdr.seq, hdr.cmd, (req.run_hvwu_pulse == 0 && req.mode == 0U) ? GD_STATUS_OK : GD_STATUS_ERR_CAN_TX);
+        break;
+      }
       if (req.run_hvwu_pulse != 0) {
         gunkdong_autonomous_notify_hvwu();
         const bool ok = gunkdong_swcan_hvwu_pulse(req.wake_can_id, req.pulse_ms, req.settle_ms);
@@ -420,10 +457,18 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
+      if (!is_obd_car_power_ok()) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_CAN_TX, (uint16_t)GD_STATUS_ERR_TIMEOUT);
+        break;
+      }
       GunkRawCanFrame f;
       memcpy(&f, payload, sizeof(f));
       const bool extd = (f.flags & 0x01U) != 0;
       const bool rtr  = (f.flags & 0x02U) != 0;
+      if (f.bus < CAN_BUS_COUNT && (!gunkdong_twai_is_enabled(f.bus) || gunkdong_twai_is_listen_only(f.bus))) {
+        const uint32_t br = gunkdong_twai_get_bitrate(f.bus);
+        gunkdong_twai_reconfig(f.bus, br ? br : ((f.bus == CAN_BUS_PBUS) ? PBUS_DEFAULT_BITRATE : IBUS_NORMAL_BITRATE), false, true);
+      }
       const GdTwaiTxStatus tw_st = gunkdong_twai_tx_ex(f.bus, f.can_id, extd, rtr, f.data, f.dlc, 25);
       if (tw_st == GD_TWAI_TX_OK) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK);
@@ -448,7 +493,7 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       }
       IsotpConfig icfg;
       memset(&icfg, 0, sizeof(icfg));
-      icfg.enabled = (req.enable != 0);
+      icfg.enabled = (req.enable != 0) && is_obd_car_power_ok();
       icfg.bus = req.bus;
       icfg.is_ext = (req.is_ext != 0);
       icfg.tx_id = req.tx_id;
@@ -481,6 +526,10 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
+      if (!is_obd_car_power_ok()) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_CAN_TX, (uint16_t)ISOTP_TX_ERR_NO_ACK);
+        break;
+      }
       if (gunkdong_isotp_tx_busy()) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY);
         break;
@@ -496,6 +545,10 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       gunkdong_isotp_configure(icfg);
 
       const uint8_t *pdu_bytes = &payload[sizeof(GunkIsotpPduHdr)];
+      if (icfg.bus < CAN_BUS_COUNT && (!gunkdong_twai_is_enabled(icfg.bus) || gunkdong_twai_is_listen_only(icfg.bus))) {
+        const uint32_t br = gunkdong_twai_get_bitrate(icfg.bus);
+        gunkdong_twai_reconfig(icfg.bus, br ? br : ((icfg.bus == CAN_BUS_PBUS) ? PBUS_DEFAULT_BITRATE : IBUS_NORMAL_BITRATE), false, true);
+      }
       const bool started = gunkdong_isotp_start_tx(pdu_bytes, ph.pdu_len);
       if (started) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK, ph.pdu_len);
@@ -510,6 +563,10 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
     case GD_CMD_KLINE_CFG: {
       if (hdr.payload_len < sizeof(GunkKlineCfgReq)) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
+        break;
+      }
+      if (!is_obd_car_power_ok()) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_TIMEOUT);
         break;
       }
       GunkKlineCfgReq req;
@@ -551,6 +608,11 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       GunkKlineInitRsp rsp;
       memset(&rsp, 0, sizeof(rsp));
       rsp.obd_pin = req.obd_pin;
+      if (!is_obd_car_power_ok()) {
+        rsp.status = GD_STATUS_KLINE_INIT_FAIL;
+        send_cobs_packet(GD_RSP_KLINE_INIT, hdr.seq, &rsp, sizeof(rsp));
+        break;
+      }
 
       if (req.init_mode == GD_KLINE_INIT_RAW_UART) {
         const KlineStatus ks = gunkdong_kline_select_pin(req.obd_pin, baud, 5000U, true, false);
@@ -590,6 +652,10 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
     case GD_CMD_KLINE_TX: {
       if (hdr.payload_len < sizeof(GunkKlineDataHdr)) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
+        break;
+      }
+      if (!is_obd_car_power_ok()) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_TIMEOUT);
         break;
       }
       GunkKlineDataHdr kh;
@@ -1112,6 +1178,13 @@ void gunkdong_cobs_on_can_rx(const GunkCanMsg &msg) {
 }
 
 void gunkdong_cobs_service() {
+  if (!is_obd_car_power_ok() && (s_stream_raw[0] || s_stream_raw[1])) {
+    s_stream_raw[0] = false;
+    s_stream_raw[1] = false;
+    (void)gunkdong_twai_reconfig(CAN_BUS_PBUS, PBUS_DEFAULT_BITRATE, true, false);
+    (void)gunkdong_twai_reconfig(CAN_BUS_IBUS, IBUS_NORMAL_BITRATE, true, false);
+    gunkdong_swcan_set_mode(SWCAN_MODE_SLEEP, false);
+  }
   if (s_usb_tx_used > 0U && s_cobs_tx_mtx != nullptr && xSemaphoreTake(s_cobs_tx_mtx, 0) == pdTRUE) {
     pump_usb_tx_q_locked();
     xSemaphoreGive(s_cobs_tx_mtx);

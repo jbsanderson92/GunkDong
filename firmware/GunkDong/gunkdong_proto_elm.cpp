@@ -16,6 +16,22 @@
 #include <stdlib.h>
 
 namespace {
+void elm_usb_write_all(const uint8_t *p, size_t n) {
+  size_t off = 0U;
+  const uint32_t t0 = millis();
+  while (off < n) {
+    const int avail = Serial.availableForWrite();
+    if (avail > 0) {
+      const size_t chunk = ((n - off) < (size_t)avail) ? (n - off) : (size_t)avail;
+      const size_t wr = Serial.write(p + off, chunk);
+      off += wr;
+      if (wr > 0U) continue;
+    }
+    if ((uint32_t)(millis() - t0) >= 45UL) break;
+    delayMicroseconds(120);
+  }
+}
+
 
 // Buffer sized for 4,095-byte STPX burst flash payloads (8,192+ ASCII hex chars)
 static constexpr size_t   ELM_LINE_BUF_SIZE      = 8400U;
@@ -141,7 +157,7 @@ void elm_flush_tx() {
   if (s_tx_sink != nullptr) {
     s_tx_sink(s_tx_batch, n);
   } else {
-    Serial.write(s_tx_batch, n);
+    elm_usb_write_all((const uint8_t *)(s_tx_batch), (size_t)(n));
   }
 }
 
@@ -1186,6 +1202,15 @@ void gunkdong_elm_execute_line(const char *raw_line) {
       }
     } else if (strncmp(cmd, "SW", 2) == 0 && strlen(cmd) == 4U && is_all_hex_chars(&cmd[2], 2U)) {
       write_line("OK");
+    } else if (strcmp(cmd, "PPS") == 0) {
+      char ppline[64];
+      for (uint8_t row = 0U; row < 12U; ++row) {
+        const uint8_t base = (uint8_t)(row * 4U);
+        snprintf(ppline, sizeof(ppline),
+                 "%02X:FF F  %02X:FF F  %02X:FF F  %02X:FF F",
+                 (unsigned)base, (unsigned)(base + 1U), (unsigned)(base + 2U), (unsigned)(base + 3U));
+        write_line(ppline);
+      }
     } else if (strncmp(cmd, "PP", 2) == 0) {
       write_line("OK");
     } else if (strcmp(cmd, "RV") == 0) {
@@ -1782,4 +1807,8 @@ void gunkdong_elm_set_tx_sink(void (*sink_fn)(const uint8_t *data, size_t len)) 
     s_tx_batch_len = 0U;
     s_tx_sink = sink_fn;
   }
+}
+
+bool gunkdong_elm_is_monitoring() {
+  return s_monitor_all;
 }

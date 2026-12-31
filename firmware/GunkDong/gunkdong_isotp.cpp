@@ -100,7 +100,7 @@ uint32_t compute_fc_tx_id(uint32_t incoming_rx_id) {
   if (s_cfg.fc_tx_id != 0) {
     return s_cfg.fc_tx_id;
   }
-  if (s_cfg.tx_id != 0) {
+  if (s_cfg.tx_id != 0 && s_cfg.tx_id != 0x7DFUL && s_cfg.tx_id != 0x101UL) {
     return s_cfg.tx_id;
   }
   // Standard OBD-II 0x7E8..0x7EF -> 0x7E0..0x7E7 fallback

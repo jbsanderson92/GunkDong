@@ -25,6 +25,7 @@ void gunkdong_j2534_reset();
 bool gunkdong_j2534_feed_byte(uint8_t b);
 bool gunkdong_j2534_process_packet(const uint8_t *pkt, size_t len);
 bool gunkdong_j2534_take_close_to_idle();
+bool gunkdong_j2534_is_open();
 
 void gunkdong_j2534_on_can_rx(const GunkCanMsg &msg);
 void gunkdong_j2534_service();

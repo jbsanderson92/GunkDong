@@ -295,3 +295,7 @@ void gunkdong_slcan_on_can_rx(const GunkCanMsg &msg) {
   Serial.write((const uint8_t *)out, (size_t)pos);
   gunkdong_led_pulse_rx();
 }
+
+bool gunkdong_slcan_is_open() {
+  return s_channel_open;
+}

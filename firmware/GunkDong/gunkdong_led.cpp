@@ -13,6 +13,35 @@
 #include <string.h>
 
 namespace {
+// ESP32-C6 SuperMini physical PWM duty ceilings (UI / NVS slider remains 5..100% untouched)
+static constexpr uint8_t GD_HW_MAIN_RGB_CAP_PCT   = 65U;
+static constexpr uint8_t GD_HW_STROBE_RGB_CAP_PCT = 75U;
+static constexpr uint8_t GD_HW_BLE_LED_CAP_PCT    = 30U;
+bool s_hw_strobe_boost_active = false;
+
+inline uint8_t gd_cap_rgb_u8(uint8_t v, uint8_t cap_pct) {
+  if (v == 0U) return 0U;
+  const uint16_t sc = ((uint16_t)v * (uint16_t)cap_pct + 50U) / 100U;
+  return (sc == 0U) ? 1U : (uint8_t)(sc > 255U ? 255U : sc);
+}
+
+inline void gd_rgb_led_write_capped(uint8_t pin, uint8_t r, uint8_t g, uint8_t b) {
+  const uint8_t cap = s_hw_strobe_boost_active ? GD_HW_STROBE_RGB_CAP_PCT : GD_HW_MAIN_RGB_CAP_PCT;
+  rgbLedWrite(pin, gd_cap_rgb_u8(r, cap), gd_cap_rgb_u8(g, cap), gd_cap_rgb_u8(b, cap));
+}
+
+// ESP32-C6 SuperMini GPIO15 blue LED is Active-HIGH (0 = OFF / 0 mA, >0 scaled to BLE_CAP%)
+inline void gd_ble15_ledc_write_capped(uint8_t pin, uint32_t duty) {
+  if (duty == 0UL) {
+    ledcWrite(pin, 0UL);
+    return;
+  }
+  if (duty > 255UL) duty = 255UL;
+  uint32_t sc = (duty * (uint32_t)GD_HW_BLE_LED_CAP_PCT + 50UL) / 100UL;
+  if (sc == 0UL) sc = 1UL;
+  ledcWrite(pin, sc);
+}
+
 
 static constexpr uint32_t kLedNvsMagicV3      = 0x474C4533UL; // 'GLE3' (40B legacy GdLedConfig)
 static constexpr uint32_t kLedNvsMagic        = 0x474C4534UL; // 'GLE4' (44B GdLedConfig w/ txrx_rgb)
@@ -205,7 +234,7 @@ uint32_t compute_ble15_pwm_duty(uint8_t brightness_pct) {
 void apply_ble15_pwm(uint32_t duty) {
   if (duty == s_cur_ble15_duty) return;
   s_cur_ble15_duty = duty;
-  (void)ledcWrite(PIN_BLE_STATUS_LED, duty);
+  (void)gd_ble15_ledc_write_capped(PIN_BLE_STATUS_LED, duty);
 }
 
 uint8_t gamma_scale_u8(uint8_t ch, float gain01) {
@@ -242,14 +271,14 @@ void apply_hw_rgb(uint32_t rgb24, float gain01) {
   s_cur_r = r;
   s_cur_g = g;
   s_cur_b = b;
-  rgbLedWrite(PIN_STATUS_RGB, r, g, b);
+  gd_rgb_led_write_capped(PIN_STATUS_RGB, r, g, b);
 }
 
 } // namespace
 
 void gunkdong_led_init() {
   (void)ledcAttach(PIN_BLE_STATUS_LED, kBleLedPwmFreqHz, kBleLedPwmResBits);
-  (void)ledcWrite(PIN_BLE_STATUS_LED, 0U);
+  (void)gd_ble15_ledc_write_capped(PIN_BLE_STATUS_LED, 0U);
   s_cur_ble15_duty = 0U;
   load_cfg_nvs();
   s_mode                 = GD_MODE_IDLE;
@@ -351,9 +380,9 @@ void gunkdong_led_set_factory_reset_override(uint8_t mode, bool phase_on) {
     s_cur_g = g;
     s_cur_b = 0U;
     s_logical_rgb = phase_on ? 0xFF8C00UL : 0x000000UL;
-    rgbLedWrite(PIN_STATUS_RGB, r, g, 0U);
+    gd_rgb_led_write_capped(PIN_STATUS_RGB, r, g, 0U);
     s_cur_ble15_duty = phase_on ? 255UL : 0UL;
-    (void)ledcWrite(PIN_BLE_STATUS_LED, s_cur_ble15_duty);
+    (void)gd_ble15_ledc_write_capped(PIN_BLE_STATUS_LED, s_cur_ble15_duty);
   } else if (mode == 2U) {
     // Factory Reset Complete — bright Green at full visibility ("Release BOOT Button")
     const uint8_t g = phase_on ? 255U : 0U;
@@ -362,18 +391,18 @@ void gunkdong_led_set_factory_reset_override(uint8_t mode, bool phase_on) {
     s_cur_g = g;
     s_cur_b = b;
     s_logical_rgb = phase_on ? 0x00FF18UL : 0x000000UL;
-    rgbLedWrite(PIN_STATUS_RGB, 0U, g, b);
+    gd_rgb_led_write_capped(PIN_STATUS_RGB, 0U, g, b);
     s_cur_ble15_duty = phase_on ? 255UL : 0UL;
-    (void)ledcWrite(PIN_BLE_STATUS_LED, s_cur_ble15_duty);
+    (void)gd_ble15_ledc_write_capped(PIN_BLE_STATUS_LED, s_cur_ble15_duty);
   } else {
     // Pre-restart blanking once GPIO9 is confirmed HIGH
     s_cur_r = 0U;
     s_cur_g = 0U;
     s_cur_b = 0U;
     s_logical_rgb = 0U;
-    rgbLedWrite(PIN_STATUS_RGB, 0U, 0U, 0U);
+    gd_rgb_led_write_capped(PIN_STATUS_RGB, 0U, 0U, 0U);
     s_cur_ble15_duty = 0UL;
-    (void)ledcWrite(PIN_BLE_STATUS_LED, 0U);
+    (void)gd_ble15_ledc_write_capped(PIN_BLE_STATUS_LED, 0U);
   }
 }
 
@@ -631,7 +660,9 @@ void gunkdong_led_service() {
   if ((s_cfg.idle_style & GD_LED_MAIN_TXRX_OFF_BIT) == 0U &&
       time_before(now, s_txrx_until_ms)) {
     const uint32_t strobe_rgb = (s_cfg.txrx_rgb != 0U) ? s_cfg.txrx_rgb : 0x00C8FFUL;
-    apply_hw_rgb(strobe_rgb, min(1.0f, base_gain * 1.18f));
+    s_hw_strobe_boost_active = true;
+    apply_hw_rgb(strobe_rgb, min(1.0f, base_gain));
+    s_hw_strobe_boost_active = false;
     return;
   }
 

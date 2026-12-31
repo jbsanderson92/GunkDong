@@ -288,6 +288,8 @@ void gunkdong_gvret_on_can_rx(const GunkCanMsg &msg) {
     memcpy(&pkt[11], msg.data, dlc);
   }
   pkt[11U + dlc] = 0x00U; // Trailing terminator / zero checksum
-  Serial.write(pkt, (size_t)(12U + dlc));
+  if ((size_t)Serial.availableForWrite() >= (size_t)(12U + dlc)) {
+    Serial.write(pkt, (size_t)(12U + dlc));
+  }
   gunkdong_led_pulse_rx();
 }
