@@ -25,6 +25,7 @@
  */
 
 #include <Arduino.h>
+#include "gunkdong_stage_partition.h"
 #include "esp_log.h"
 
 #if !defined(CONFIG_IDF_TARGET_ESP32C6)
@@ -611,6 +612,7 @@ void boot_diag_check_reset_reason() {
 SET_LOOP_TASK_STACK_SIZE(16384);
 
 void setup() {
+  (void)gdStageInitPartitions();
   // Silence ESP-IDF log output so zero debug printf noise ever touches USB Serial!
   esp_log_level_set("*", ESP_LOG_NONE);
   pinMode(PIN_SWCAN_M0, OUTPUT);

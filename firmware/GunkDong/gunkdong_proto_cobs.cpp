@@ -418,6 +418,12 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
           gunkdong_kline_close();
         }
       }
+      if (want_en && req.listen_only == 0) {
+        if (!gunkdong_twai_is_host_active()) { gunkdong_twai_set_host_active(true); }
+        if (req.bus == CAN_BUS_IBUS && gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
+          gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, false);
+        }
+      }
       const bool ok1 = gunkdong_twai_reconfig(req.bus, br, req.listen_only != 0, want_en);
       const bool ok2 = gunkdong_twai_set_filter(req.bus, req.filter_id, req.filter_mask, req.filter_ext != 0);
       send_status_rsp(hdr.seq, hdr.cmd, (ok1 && ok2) ? GD_STATUS_OK : GD_STATUS_ERR_BAD_ARG);
@@ -465,6 +471,12 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       memcpy(&f, payload, sizeof(f));
       const bool extd = (f.flags & 0x01U) != 0;
       const bool rtr  = (f.flags & 0x02U) != 0;
+      if (f.bus < CAN_BUS_COUNT && is_obd_car_power_ok()) {
+        if (!gunkdong_twai_is_host_active()) { gunkdong_twai_set_host_active(true); }
+        if (f.bus == CAN_BUS_IBUS && gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
+          gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, false);
+        }
+      }
       if (f.bus < CAN_BUS_COUNT && (!gunkdong_twai_is_enabled(f.bus) || gunkdong_twai_is_listen_only(f.bus))) {
         const uint32_t br = gunkdong_twai_get_bitrate(f.bus);
         gunkdong_twai_reconfig(f.bus, br ? br : ((f.bus == CAN_BUS_PBUS) ? PBUS_DEFAULT_BITRATE : IBUS_NORMAL_BITRATE), false, true);
@@ -545,6 +557,12 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       gunkdong_isotp_configure(icfg);
 
       const uint8_t *pdu_bytes = &payload[sizeof(GunkIsotpPduHdr)];
+      if (icfg.bus < CAN_BUS_COUNT && is_obd_car_power_ok()) {
+        if (!gunkdong_twai_is_host_active()) { gunkdong_twai_set_host_active(true); }
+        if (icfg.bus == CAN_BUS_IBUS && gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
+          gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, false);
+        }
+      }
       if (icfg.bus < CAN_BUS_COUNT && (!gunkdong_twai_is_enabled(icfg.bus) || gunkdong_twai_is_listen_only(icfg.bus))) {
         const uint32_t br = gunkdong_twai_get_bitrate(icfg.bus);
         gunkdong_twai_reconfig(icfg.bus, br ? br : ((icfg.bus == CAN_BUS_PBUS) ? PBUS_DEFAULT_BITRATE : IBUS_NORMAL_BITRATE), false, true);
