@@ -36,7 +36,7 @@ bool is_cluster_hud_suspended(uint32_t now_ms) {
   if (gunkdong_powerloss_is_armed()) return true;
   if (gdBlkxC6OwnsBus(CAN_BUS_PBUS) || gdBlkxC6OwnsBus(CAN_BUS_IBUS)) return true;
   if (gdBlkxC6HbFlags() != 0U) return true;
-  if (s_active_mode == GD_PROTO_J2534 || s_active_mode == GD_PROTO_KLINE) return true;
+  if (s_active_mode != GD_MODE_IDLE) return true;
   if (s_last_diag_rx_ms != 0U && (uint32_t)(now_ms - s_last_diag_rx_ms) < 3500UL) return true;
   return false;
 }

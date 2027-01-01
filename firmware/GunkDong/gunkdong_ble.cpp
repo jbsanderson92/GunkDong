@@ -6,10 +6,12 @@
  */
 #include "gunkdong_ble.h"
 #include "gd_blkx_c6.h"
+#include "gunkdong_fw_ota.h"
 #include "gunkdong_pins.h"
 #include "gunkdong_attest.h"
 #include "gunkdong_kline.h"
 #include "gunkdong_led.h"
+#include "gunkdong_proto_cobs.h"
 #include "gunkdong_twai.h"
 #include "gunkdong_proto_elm.h"
 #include "sdkconfig.h"
@@ -426,7 +428,7 @@ void refresh_caps_json() {
   if (s_chr_cobs_caps == nullptr) return;
   char js[192];
   snprintf(js, sizeof(js),
-           "{\"dev\":\"%s\",\"fw\":\"%s\",\"mtu\":517,\"phy\":\"2M\",\"isotp\":4128,"
+           "{\"dev\":\"%s\",\"fw\":\"%s\",\"mtu\":517,\"phy\":\"2M\",\"isotp\":4095,"
            "\"pbus\":1,\"ibus\":1,\"k1\":%u,\"k2\":%u,\"elm\":1}",
            s_cfg.ble_name,
            GUNKDONG_FW_VERSION_STR,
@@ -473,9 +475,21 @@ BLECharacteristic *elm_notify_target_for(BLECharacteristic *pChr) {
 void stop_advertising_if_needed();
 
 void on_peer_connected(uint16_t handle) {
+  stop_advertising_if_needed();
+  if (s_usb_cobs_open ||
+      (s_peer_connected && s_active_conn_handle != NO_CONN && s_active_conn_handle != handle)) {
+#if defined(CONFIG_BT_NIMBLE_ENABLED) || defined(CONFIG_NIMBLE_ENABLED)
+    if (handle != NO_CONN) {
+      (void)ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
+#endif
+    if (handle != NO_CONN && s_server != nullptr) {
+      s_server->disconnect(handle);
+    }
+    return;
+  }
   const uint32_t now = nonzero_ms(millis());
   s_ll_preconn_seen = false;
-  stop_advertising_if_needed();
   portENTER_CRITICAL(&s_state_mux);
   s_peer_connected        = true;
   s_active_conn_handle    = handle;
@@ -485,11 +499,14 @@ void on_peer_connected(uint16_t handle) {
   s_peer_mtu_negotiated   = false;
   s_cobs_rx_seen          = false;
   s_cobs_peer_authed      = false;
+  s_cobs_head             = 0U;
+  s_cobs_tail             = 0U;
   s_adv_launched          = false;
   s_rearm_adv_at_ms       = 0U;
   s_force_fresh_adv       = false;
   s_chr_elm_notify_active = s_chr_elm_fff1;
   portEXIT_CRITICAL(&s_state_mux);
+  gunkdong_cobs_clear_ble_rx();
   clear_elm_tx_ring();
   refresh_caps_json();
 }
@@ -511,6 +528,8 @@ void on_peer_disconnected() {
   s_cobs_rx_seen          = false;
   s_cobs_link_up          = false;
   s_cobs_peer_authed      = false;
+  s_cobs_head             = 0U;
+  s_cobs_tail             = 0U;
   s_elm_head              = 0U;
   s_elm_tail              = 0U;
   s_adv_launched          = false;
@@ -523,6 +542,8 @@ void on_peer_disconnected() {
   }
   portEXIT_CRITICAL(&s_state_mux);
 
+  gunkdong_cobs_clear_ble_rx();
+  gunkdong_fw_ota_on_link_drop((uint8_t)GD_COBS_SINK_BLE);
   clear_elm_tx_ring();
   if (was_cobs_up) {
     gdBlkxC6OnHostLinkChange(false);
@@ -638,6 +659,10 @@ public:
       format_ble_addr_le(desc->peer_ota_addr.val, peer_str, sizeof(peer_str));
       ble_dbg_printf("SRV DISCONNECT h=%u peerType=%u(%s)",
                      (unsigned)desc->conn_handle, (unsigned)desc->peer_ota_addr.type, peer_str);
+      if (s_peer_connected && s_active_conn_handle != NO_CONN &&
+          desc->conn_handle != s_active_conn_handle) {
+        return; // Secondary rejected handle finished terminating; keep primary session intact
+      }
     }
     on_peer_disconnected();
   }
@@ -1127,7 +1152,7 @@ bool gunkdong_ble_set_config(const GdBleConfig &cfg, bool save_nvs, bool from_us
     if (!gunkdong_ble_cobs_peer_authorized()) {
       if (want_bind && cfg.passkey != 0U && clear_mode == 0U &&
           s_bound_host_id == 0U && is_ble_pairing_window_open()) {
-        gunkdong_ble_cobs_try_auth(cfg.passkey);
+        gunkdong_ble_cobs_try_auth(cfg.passkey, false);
       }
       if (!gunkdong_ble_cobs_peer_authorized()) {
         return false;
@@ -1192,6 +1217,7 @@ void gunkdong_ble_factory_reset() {
   s_cfg.clear_bonds     = 0U;
   s_cfg.passkey         = 0U;
   s_bound_host_id       = 0U;
+  s_bound_pc_id         = 0U;
   s_cobs_peer_authed    = false;
   s_parked_ble_asleep   = false;
   s_last_bus_awake_ms   = nonzero_ms(millis());
@@ -1207,6 +1233,7 @@ void gunkdong_ble_factory_reset() {
     prefs.putUChar("en", 1U);
     prefs.putUChar("rb", 0U);
     prefs.putUInt("bhid", 0U);
+    prefs.putUInt("pcid", 0U);
     prefs.end();
   }
 }
@@ -1240,18 +1267,15 @@ uint32_t gunkdong_ble_get_bound_host_id() {
 }
 
 bool gunkdong_ble_cobs_peer_authorized() {
-  if (s_usb_cobs_open || !gunkdong_is_usb_idle()) {
-    return true;
-  }
   return is_link_connected() && (s_active_role == ROLE_COBS) && s_cobs_peer_authed;
 }
 
-void gunkdong_ble_cobs_try_auth(uint32_t host_bind_id) {
+void gunkdong_ble_cobs_try_auth(uint32_t host_bind_id, bool from_usb) {
   if (host_bind_id == 0U) {
     return;
   }
   // Physical USB-C cable is always trusted and updates/persists s_bound_host_id in NVS "gd_ble"
-  if (s_usb_cobs_open || !gunkdong_is_usb_idle()) {
+  if (from_usb) {
     if (s_bound_host_id != host_bind_id) {
       s_bound_host_id = host_bind_id;
       save_cfg_nvs();
@@ -1271,18 +1295,62 @@ void gunkdong_ble_cobs_try_auth(uint32_t host_bind_id) {
   }
 }
 
-void gunkdong_ble_cobs_try_suite_auth(uint32_t host_bind_id, uint32_t suite_magic) {
+void gunkdong_ble_cobs_try_suite_auth(uint32_t host_bind_id, uint32_t suite_magic, bool from_usb) {
   if (host_bind_id == 0U || suite_magic != GD_HELLO_SUITE_AUTH_MAGIC) {
-    gunkdong_ble_cobs_try_auth(host_bind_id);
+    gunkdong_ble_cobs_try_auth(host_bind_id, from_usb);
     return;
   }
-  // Windows Suite / Gunk68K direct WinRT BLE or USB coexistence: store in dedicated PC slot
-  // so P4 Handheld's s_bound_host_id ("bhid") is never overwritten!
-  if (s_bound_pc_id != host_bind_id) {
+  // Physical USB-C is always trusted to bind or update the dedicated Windows Suite PC slot
+  if (from_usb) {
+    if (s_bound_pc_id != host_bind_id) {
+      s_bound_pc_id = host_bind_id;
+      save_cfg_nvs();
+    }
+    return;
+  }
+  // Wireless BLE TOFU Suite Binding: authorize existing bound PC ID, or claim when s_bound_pc_id == 0
+  // (unclaimed dongle) or during an explicit 60s pairing window; reject mismatched BLE host_bind_id.
+  if (s_bound_pc_id != 0U && host_bind_id == s_bound_pc_id) {
+    s_cobs_peer_authed = true;
+    return;
+  }
+  if (s_bound_pc_id == 0U || is_ble_pairing_window_open()) {
     s_bound_pc_id = host_bind_id;
     save_cfg_nvs();
+    s_cobs_peer_authed = true;
   }
-  s_cobs_peer_authed = true;
+}
+
+void gunkdong_ble_force_disconnect() {
+  s_usb_cobs_open = true;
+  s_rearm_adv_at_ms = 0U;
+  stop_advertising_if_needed();
+  if (!s_stack_started) {
+    return;
+  }
+  uint16_t h = NO_CONN;
+  bool had_peer = false;
+  portENTER_CRITICAL(&s_state_mux);
+  h = s_active_conn_handle;
+  had_peer = s_peer_connected || (h != NO_CONN);
+  s_pending_disc_handle = NO_CONN;
+  portEXIT_CRITICAL(&s_state_mux);
+
+#if defined(CONFIG_BT_NIMBLE_ENABLED) || defined(CONFIG_NIMBLE_ENABLED)
+  struct ble_gap_conn_desc d;
+  for (uint16_t ch = 0U; ch < 4U; ++ch) {
+    if (ble_gap_conn_find(ch, &d) == 0) {
+      (void)ble_gap_terminate(ch, BLE_ERR_REM_USER_CONN_TERM);
+      had_peer = true;
+    }
+  }
+#endif
+  if (h != NO_CONN && s_server != nullptr) {
+    s_server->disconnect(h);
+  }
+  if (had_peer) {
+    on_peer_disconnected();
+  }
 }
 
 void gunkdong_ble_on_boot_button_tap() {
@@ -1463,6 +1531,8 @@ void gunkdong_ble_service(bool bus_awake, bool usb_host_active) {
   }
   if (usb_host_active || is_link_connected()) {
     s_ll_preconn_seen = false;
+    stop_advertising_if_needed();
+    gunkdong_led_set_ble_advertising(false);
     return;
   }
   if (has_any_nimble_ll_conn()) {

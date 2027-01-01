@@ -21,7 +21,10 @@
 // ============================================================================
 
 // TWAI0: High-Speed P-Bus (ISO 11898-2, default 500 kbps, OBD Pins 6 & 14)
-// Transceiver: VP230 (SN65HVD230) or TJA1051T/3 with 120-ohm resistor removed.
+// Transceiver: VP230 (SN65HVD230, 3.3V single-supply) with 120-ohm termination resistor removed.
+// NOTE: NXP TJA1040/TJA1050/TJA1051 is the factory HS-CAN transceiver onboard most vehicle P-Bus
+// modules (CIM, ECM, TCM, MIU, ESP), which is why TJA1051T/3 is referenced for custom PCB builds;
+// TJA1051T/3 requires dual 5V VCC (Pin 3) + 3.3V VIO (Pin 5) supplies and is NOT a 3.3V VP230 drop-in.
 static constexpr int PIN_PBUS_TX      = 20;
 static constexpr int PIN_PBUS_RX      = 19;
 static constexpr uint32_t PBUS_DEFAULT_BITRATE = 500000UL;
@@ -45,7 +48,8 @@ static constexpr int PIN_SWCAN_M1     = 3;
 // - GPIO0 = ADC1_CH0 (left-edge pad "0" on ESP32-C6 SuperMini, 3rd pin below TX/RX).
 // - Default BOM: R1 = 220 kOhm (+12V -> GPIO0), R2 = 15 kOhm (GPIO0 -> GND), no external capacitor needed.
 // - Ratio = (220 + 15) / 15 = 15.667x (15667 milli-ratio, auto-selects ADC_2_5db 0-1300 mV range).
-// - Alternate resistor pairs (220k/18k, 220k/10k, 200k/10k, 150k/10k, 100k/10k, legacy 100k/22k)
+// - Alternate resistor pairs (220k/18k, 220k/10k, 200k/10k, 150k/10k, 100k/10k,
+//   or legacy 100k/22k [5.55x — requires external 3.3V Zener clamp on GPIO0])
 //   and optional post-Schottky diode drop offset (0..600 mV) are configurable in C6 NVS via Page 3.
 // - WARNING: NEVER connect +12V or the divider to the round underside B+/B- LiPo battery charger pads!
 // - Honest hardware reporting: returns 0 mV on an unpowered USB-only bench (NO fake 12.6V fallback).

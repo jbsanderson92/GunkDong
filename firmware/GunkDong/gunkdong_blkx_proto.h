@@ -16,7 +16,7 @@ static constexpr uint8_t  GD_BLKX_VERSION          = 0x02;
 static constexpr uint16_t GD_BLKX_JOB_MAX_BYTES            = 4096U;       // GDJ1 SRAM stage-then-execute limit
 static constexpr uint32_t GD_BLKX_STAGE_MAX_BYTES          = 1310720UL;   // GDJ2 1.25 MB NOR blkx_stage capacity (Dual-OTA 4 MB C6)
 static constexpr uint32_t GD_BLKX_MIN_CAPABLE_STAGE_BYTES  = 1048576UL;   // Minimum valid 4 MB C6 blkx_stage (>= 1.0 MB)
-static constexpr uint16_t GD_BLKX_STRM_PDU_MAX     = 4100U;         // 6 B $36 header + 4094 B data
+static constexpr uint16_t GD_BLKX_STRM_PDU_MAX     = 4095U;         // Classic ISO 15765-2 12-bit FF max (4095 B)
 static constexpr uint8_t  GD_BLKX_STRM_WINDOW_MAX  = 8U;
 static constexpr uint16_t GD_BLKX_HOLD_TP_MS       = 2000U;         // default autonomous $3E period
 static constexpr uint16_t GD_BLKX_HOST_SILENCE_MS  = 3000U;         // C6: host considered lost after

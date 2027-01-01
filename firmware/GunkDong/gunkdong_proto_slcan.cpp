@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "gunkdong_proto_slcan.h"
+#include "gd_blkx_c6.h"
 #include "gunkdong_attest.h"
 #include "gunkdong_led.h"
 #include "gunkdong_pins.h"
@@ -76,6 +77,7 @@ void gunkdong_slcan_process_line(const char *line) {
         case '1': s_active_bus = CAN_BUS_PBUS; s_pending_br = 20000UL;   break;
         case '2': s_active_bus = CAN_BUS_PBUS; s_pending_br = 50000UL;   break;
         case '3': // Mapped to TWAI1 83.333 kbps High-Speed SW-CAN I-Bus
+          if (gdBlkxC6OwnsBus(CAN_BUS_IBUS)) { reply_bell(); return; }
           s_active_bus = CAN_BUS_IBUS;
           s_pending_br = IBUS_HISPEED_BITRATE;
           gunkdong_swcan_set_mode(SWCAN_MODE_HS_83K, true);
@@ -89,6 +91,7 @@ void gunkdong_slcan_process_line(const char *line) {
         case '7': s_active_bus = CAN_BUS_PBUS; s_pending_br = 800000UL;  break;
         case '8': s_active_bus = CAN_BUS_PBUS; s_pending_br = 1000000UL; break;
         case '9': // Mapped to TWAI1 33.333 kbps Normal SW-CAN I-Bus
+          if (gdBlkxC6OwnsBus(CAN_BUS_IBUS)) { reply_bell(); return; }
           s_active_bus = CAN_BUS_IBUS;
           s_pending_br = IBUS_NORMAL_BITRATE;
           gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, true);
@@ -98,6 +101,7 @@ void gunkdong_slcan_process_line(const char *line) {
           return;
       }
       if (s_channel_open) {
+        if (gdBlkxC6OwnsBus(s_active_bus)) { reply_bell(); return; }
         gunkdong_twai_reconfig(s_active_bus, s_pending_br,
                                gunkdong_twai_is_listen_only(s_active_bus), true);
       }
@@ -106,6 +110,7 @@ void gunkdong_slcan_process_line(const char *line) {
     }
 
     case 'O': { // Open CAN channel (normal TX/RX)
+      if (gdBlkxC6OwnsBus(s_active_bus)) { reply_bell(); return; }
       const bool ok = gunkdong_twai_reconfig(s_active_bus, s_pending_br, false, true);
       s_channel_open = ok;
       ok ? reply_ok() : reply_bell();
@@ -113,6 +118,7 @@ void gunkdong_slcan_process_line(const char *line) {
     }
 
     case 'L': { // Open CAN channel (listen-only)
+      if (gdBlkxC6OwnsBus(s_active_bus)) { reply_bell(); return; }
       const bool ok = gunkdong_twai_reconfig(s_active_bus, s_pending_br, true, true);
       s_channel_open = ok;
       ok ? reply_ok() : reply_bell();
@@ -126,6 +132,7 @@ void gunkdong_slcan_process_line(const char *line) {
     }
 
     case 'w': { // Just4Trionic / GMLAN 12V HVWU SW-CAN wake-up pulse
+      if (gdBlkxC6OwnsBus(CAN_BUS_IBUS)) { reply_bell(); return; }
       gunkdong_swcan_hvwu_pulse(0x100U, 5U, 150U);
       reply_ok();
       break;
@@ -207,6 +214,10 @@ void gunkdong_slcan_process_line(const char *line) {
           }
           data[i] = (uint8_t)byte_v;
         }
+      }
+      if (gdBlkxC6OwnsBus(s_active_bus)) {
+        reply_bell();
+        return;
       }
       if (!s_channel_open) {
         gunkdong_twai_reconfig(s_active_bus, s_pending_br, false, true);

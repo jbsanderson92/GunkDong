@@ -4,13 +4,19 @@
 
 ---
 
-## 1. True Black AMOLED Interface & Mandatory `[ READ CAR ]` Safety Gate
+## 1. True Black AMOLED Interface, Single-Host Bluetooth LE & Mandatory `[ READ CAR ]` Safety Gate
 
 - **Out-of-the-Box True Black AMOLED:** `GunkDongleSuite_9440.exe` and `Gunk68K.exe` default to **True Black AMOLED** (`#000000` viewport, `#0A0A0E` surfaces, `#14141C` cards) with Windows 10/11 dark window chrome and owner-drawn controls across all 5 selectable cockpit themes (changeable under **Settings & Handheld** alongside the optional **`Technical Hex View: OFF / ON`** developer toggle).
-- **Native Windows 10/11 Bluetooth LE & Wired USB-C:** Connect `GunkDong` either over USB-C or wirelessly via built-in Windows 10/11 WinRT Bluetooth LE (auto-discovered in the top bar with a live 4-bar RSSI meter and **zero OS pairing popups**) or paired BLE 5.0 on the `GunkDiag` ESP32-P4 Handheld.
+- **Native Windows 10/11 Bluetooth LE & Wired USB-C:** Connect `GunkDong` either over USB-C (`DTR=1, RTS=0` zero-reset) or wirelessly via built-in Windows 10/11 WinRT Bluetooth LE (auto-discovered in the top bar with a live 4-bar RSSI meter) or paired BLE 5.0 on the `GunkDiag` ESP32-P4 Handheld.
+
+> [!IMPORTANT]
+> **One Active Controller at a Time & Direct Windows Bluetooth LE:**  
+> - `GunkDong` serves **one active controller at once**: the Windows Suite / `Gunk68K.exe` (USB-C or Bluetooth LE) **or** the `GunkDiag` Handheld. Both host bindings (`pcid` + `bhid`) stay saved in NVS, **one active at a time**—disconnect the Handheld or close the PC USB session before switching devices. An open USB-C port (`DTR=1` with live USB `SOF`) always takes priority, drops any active Bluetooth link, and resumes BLE advertising within `250 ms` of port close or cable unplug.  
+> - **Windows 10/11:** Turn **Bluetooth ON** in Windows Quick Settings and click **Connect** inside the Suite or `Gunk68K.exe`. **Do NOT pair `GunkDong` in *Windows Settings › Bluetooth & devices***—the Suite connects directly over WinRT GATT, and an OS-level pairing can hold the link and hide the dongle from the Suite.
+
 - **Auto-VIN `[ READ CAR ]` & Instant Status Pills:**
   - When `GunkDong` sees vehicle power (`VBAT >= 11.0 V`) with ignition `ON`, `READ CAR` runs automatically in `< 250 ms` (or click **`[ READ CAR ]`** after turning the key to `ON`).
-  - All vehicle write tools, key wizards, module settings, SRS light resets, Cluster Info HUD writes, and `[ Start Engine ]` remain safely locked offline until `READ CAR` verifies a live vehicle response.
+  - All vehicle write tools, key wizards, module settings, SRS light resets, Cluster Info HUD writes, and `[ Start Engine ]` remain safely locked offline until `READ CAR` verifies a live vehicle response (`Gunk68K` card emulation remains unlocked offline for bench/couch browsing).
   - Once unlocked, **Module Upgrades & Options** displays instant mechanic-friendly status pills:
     * **`GUNKED (v3)`** (Emerald) — Custom Gunk upgrade active & synced in `03_CIM` `DID 0xF8`
     * **`STOCK — UPDATE AVAILABLE`** (Amber) — Newer factory stock calibration ready in onboard `.gpack`
@@ -22,7 +28,7 @@
 ## 2. SD-Card-Free Multi-Year `.gpack` (`2003–2011` `9440` & `2006–2010` `9460`)
 
 - Public GitHub releases ship with **zero copyrighted OEM bytes**.
-- In `GunkDongleSuite_9440.exe` (**Settings & Handheld**) or the 1-Click Workspace Wizard, point the Suite at your local calibration archive to compile a deduplicated, SHA-256-verified **`gunk_my03_11.gpack`** (`GPK1` XOR-delta container) and push it directly into the ESP32-P4 Handheld's `3.31 MB` internal `spiffs` vault over USB (`--push-gpack-usb`) or Wi-Fi 6 (`--push-gpack-wifi`).
+- In `GunkDongleSuite_9440.exe` (**Settings & Handheld**) or the First-Time File Import Vault, point the Suite at your local calibration archive (UTF-8 / non-ASCII Windows user paths fully supported) to compile a deduplicated, SHA-256-verified **`gunk_my03_11.gpack`** (`GPK1` XOR-delta container) and push it directly into the ESP32-P4 Handheld's `3.31 MB` internal `spiffs` vault over USB (`--push-gpack-usb`) or Wi-Fi 6 (`--push-gpack-wifi`).
 - Inside **Module Upgrades & Options** (`Steering Lock & Keys (CIM)`, `Front Fusebox & Lights (UEC)`, `Rear Fusebox & Lights (REC)`, `Climate & Heated Seats (ACC)`, `Body & Locks (BCM)`, `Driver & Passenger Doors`, `Gauge Cluster (MIU)`), tap any module to choose:
   1. **`Install Custom Upgrade`**
   2. **`Change Module Settings`** (`< 1 s` `$3B` live option coding)
@@ -30,11 +36,12 @@
 
 ---
 
-## 3. `Gunk68K` — 68EC020 Diagnostic Card Emulator & 1-Click Workspace Prep Gate
+## 3. `Gunk68K` — Windows 68EC020 / MC68332 Card Emulator, Self-Contained `vault_originals\` & Couch-Boot
 
-- **Smart `32 MB` Card Auto-Finder & Mandatory Prep Gate:** Launching `Gunk68K.exe` (either from the Blue Square **`GUNK / 68K`** tile in `GunkDongleSuite_9440.exe` or directly from Windows Explorer) verifies your workspace SHA-256 manifest before booting the 68EC020 VM.
-- If unconfigured, the **1-Click Workspace Setup Wizard** automatically scans local folders and USB/SD drives for valid `33,554,432-byte` (`32 MB`) 68EC020 PCMCIA card images by reset-vector signature, clones a read-only protected working image backed by a `< 1 ms`-resettable `.cow` Copy-on-Write overlay (**0-bit mutation** to your master file), indexes your local calibration archive + offline security tables, and optionally syncs your ESP32-P4 Handheld.
-- **Seamless Link Handoff & Silent Background Calibrator:** Clicking **`GUNK / 68K`** in the Suite pauses the Suite's USB or WinRT BLE link, hands it directly to `Gunk68K.exe` with zero-click offline security access and hardware-staged module programming, and automatically resumes the Suite link when `Gunk68K.exe` closes.
+- **Embedded Live Inside `GunkDongleSuite_9440.exe` + Standalone `Gunk68K.exe` on Windows:** Clicking the Blue Square **`GUNK / 68K`** tile opens the `320x240` VFD + keypad live inside `GunkDongleSuite_9440.exe` (sharing the Suite's active USB-C or WinRT BLE link with zero handoff delay), or run `Gunk68K.exe` standalone on Windows (public `GunkDiag` ESP32-P4 firmware omits the embedded ROM runner and directs card emulation to Windows).
+- **Immutable `%LOCALAPPDATA%\GunkSuite\vault_originals\` & Card-Only Couch-Boot:**
+  - On first launch, `GunkDongleSuite_9440.exe` and `Gunk68K.exe` back up your untouched `33,554,432-byte` (`32 MB`) PCMCIA card `.bin` and `262,144-byte` (`256 KB`) `MC68332` boot flash `.bin` atomically into `%LOCALAPPDATA%\GunkSuite\vault_originals\` and run off a `< 1 ms`-resettable `.cow` Copy-on-Write working clone (**0-bit mutation** to your source files).
+  - **Offline Couch-Boot (`0 V` / No Dongle / Card-Only Ready):** `Gunk68K` never requires `READ CAR` or an attached dongle to boot and browse menus—a valid `32 MB` card + `256 KB` boot flash (`boot_ready`) boots straight through `POST` -> Welcome Screen offline, hot-attaches automatically whenever `GunkDong` connects over USB-C or BLE, and uses imported `.gpack` calibrations + security tables when performing live vehicle security access or module programming.
 
 ---
 

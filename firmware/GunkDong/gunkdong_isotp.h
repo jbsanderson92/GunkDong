@@ -14,7 +14,8 @@
 #include <stdint.h>
 #include "gunkdong_twai.h"
 
-static constexpr uint16_t ISOTP_MAX_PDU_SIZE = 4128;
+static constexpr uint16_t ISOTP_MAX_PDU_SIZE        = 4128;
+static constexpr uint16_t ISOTP_CLASSIC_MAX_PDU_LEN = 4095; // Classic ISO 15765-2 12-bit FF max
 static constexpr uint16_t ISOTP_PBUS_DEFAULT_FLOOR_US = 1500; // 1.5 ms P-Bus floor
 static constexpr uint16_t ISOTP_IBUS_DEFAULT_FLOOR_US = 5000; // 5.0 ms I-Bus SW-CAN floor
 

@@ -25,6 +25,7 @@
  */
 
 #include <Arduino.h>
+#include "soc/usb_serial_jtag_reg.h"
 #include "gunkdong_stage_partition.h"
 #include "esp_log.h"
 
@@ -67,12 +68,33 @@ enum HostProtocol : uint8_t {
 };
 
 static constexpr uint32_t USB_ASCII_IDLE_TIMEOUT_MS = 15000UL;
+static constexpr uint32_t USB_SOF_LIVE_TIMEOUT_MS   = 250UL;
 
-HostProtocol  s_usb_proto = PROTO_IDLE_DETECT;
-bool          s_was_usb_connected = false;
-uint32_t      s_usb_drop_since_ms = 0;
-uint32_t      s_last_usb_rx_ms = 0;
-volatile bool s_usb_bus_reset_flag = false;
+HostProtocol  s_usb_proto             = PROTO_IDLE_DETECT;
+bool          s_was_usb_connected     = false;
+uint32_t      s_usb_drop_since_ms     = 0;
+uint32_t      s_last_usb_rx_ms        = 0;
+volatile bool s_usb_bus_reset_flag    = false;
+
+uint16_t      s_last_sof_frame        = 0U;
+uint32_t      s_last_sof_advance_ms   = 0U;
+bool          s_usb_sof_live          = false;
+bool          s_usb_dtr_live          = false;
+bool          s_was_usb_dtr_live      = false;
+bool          s_usb_saw_dtr_session   = false;
+
+void poll_usb_sof_and_dtr(uint32_t now_ms) {
+  const uint32_t nz_now = (now_ms != 0U) ? now_ms : 1U;
+  const uint16_t cur_sof = (uint16_t)(REG_READ(USB_SERIAL_JTAG_FRAM_NUM_REG) & 0x7FFU);
+  if (cur_sof != s_last_sof_frame) {
+    s_last_sof_frame      = cur_sof;
+    s_last_sof_advance_ms = nz_now;
+  }
+  s_usb_sof_live = (s_last_sof_advance_ms != 0U) &&
+                   ((uint32_t)(now_ms - s_last_sof_advance_ms) <= USB_SOF_LIVE_TIMEOUT_MS);
+  const bool dtr_hw = (REG_READ(USB_SERIAL_JTAG_CHIP_RST_REG) & USB_SERIAL_JTAG_DTR) != 0U;
+  s_usb_dtr_live = s_usb_sof_live && dtr_hw;
+}
 
 void on_usb_cdc_event(void *handler_args, esp_event_base_t base, int32_t id, void *event_data) {
   (void)handler_args;
@@ -191,7 +213,17 @@ void service_factory_reset_button() {
 } // namespace
 
 bool gunkdong_is_usb_idle() {
-  return (s_usb_proto == PROTO_IDLE_DETECT) && (s_detect_len == 0U);
+  return !s_usb_dtr_live && (s_usb_proto == PROTO_IDLE_DETECT) && (s_detect_len == 0U);
+}
+
+bool gunkdong_is_usb_host_attached() {
+  if (!s_usb_sof_live) {
+    return false;
+  }
+  if (s_usb_saw_dtr_session) {
+    return s_usb_dtr_live;
+  }
+  return Serial.isConnected();
 }
 
 uint32_t gunkdong_take_loop_max_us() {
@@ -249,6 +281,17 @@ void sync_mode_to_subsystems() {
 void switch_usb_protocol(HostProtocol next_proto) {
   if (s_usb_proto == next_proto) {
     return;
+  }
+  const HostProtocol prev_proto = s_usb_proto;
+  if (prev_proto == PROTO_IDLE_DETECT && next_proto != PROTO_IDLE_DETECT) {
+    // Audit 1.5: Force-disconnect any active BLE link and clear shared ISO-TP / BLE COBS streams
+    // BEFORE processing the first USB frame.
+    gunkdong_ble_force_disconnect();
+    gunkdong_cobs_clear_ble_rx();
+    if (!gunkdong_powerloss_is_armed() &&
+        !gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+      gunkdong_isotp_reset();
+    }
   }
   s_usb_proto = next_proto;
   s_detect_len = 0;
@@ -495,8 +538,8 @@ void process_usb_rx() {
 }
 
 void process_ble_rx() {
-  // Wired USB-C protocols (J2534, COBS, GVRET, SLCAN, ELM327) hold exclusive bus & ISO-TP ownership
-  if (s_usb_proto != PROTO_IDLE_DETECT) {
+  // Wired USB-C protocols and open SOF+DTR COM sessions hold exclusive bus & ISO-TP ownership
+  if (s_usb_dtr_live || s_usb_proto != PROTO_IDLE_DETECT) {
     return;
   }
   // 1. Native GunkDiag COBS over BLE 5.0 (strictly gated by gunkdong_ble_cobs_peer_authorized()
@@ -669,7 +712,12 @@ void setup() {
   gdBlkxC6Begin(blkx_hal, 41248U);
   gunkdong_fw_ota_mark_boot_valid();
 
-  s_was_usb_connected = Serial.isConnected();
+  s_last_sof_frame      = (uint16_t)(REG_READ(USB_SERIAL_JTAG_FRAM_NUM_REG) & 0x7FFU);
+  s_last_sof_advance_ms = 0U;
+  poll_usb_sof_and_dtr(millis());
+  s_was_usb_dtr_live    = s_usb_dtr_live;
+  s_usb_saw_dtr_session = s_usb_dtr_live;
+  s_was_usb_connected   = s_usb_sof_live && Serial.isConnected();
   sync_mode_to_subsystems();
   boot_diag_rgb(0, 170, 0, 110);
   boot_diag_rgb(0, 0, 0, 80);
@@ -679,66 +727,100 @@ void setup() {
 
 void loop() {
   const uint32_t loop_t0_us = (uint32_t)esp_timer_get_time();
-  // Instant USB disconnect catch for Black-Box Power-Loss Engine + protocol reset
+  const uint32_t now_loop_ms = millis();
+  poll_usb_sof_and_dtr(now_loop_ms);
+
+  // Audit 1.2: Expire partial USB idle-detect buffer after 500 ms even if no further USB byte arrives
+  if (s_detect_len > 0U && (uint32_t)(now_loop_ms - s_detect_first_ms) > 500UL) {
+    s_detect_len = 0U;
+  }
+
+  // Instant USB disconnect / SOF+DTR preemption & release catch
   if (s_usb_bus_reset_flag) {
-    s_usb_bus_reset_flag = false;
-    s_detect_len = 0;
-    s_was_usb_connected = false;
-    s_usb_drop_since_ms = 0;
+    s_usb_bus_reset_flag  = false;
+    s_detect_len          = 0U;
+    s_was_usb_connected   = false;
+    s_was_usb_dtr_live    = false;
+    s_usb_saw_dtr_session = false;
+    s_usb_drop_since_ms   = 0U;
+    gunkdong_fw_ota_on_link_drop((uint8_t)GD_COBS_SINK_USB);
     if (!gunkdong_ble_is_cobs_active()) {
       gunkdong_powerloss_on_host_disconnect();
       gdBlkxC6OnHostLinkChange(false);
     }
     switch_usb_protocol(PROTO_IDLE_DETECT);
-  } else {
-    const bool usb_connected = Serial.isConnected();
-    if (usb_connected) {
-      s_was_usb_connected = true;
-      s_usb_drop_since_ms = 0;
-    } else if (s_was_usb_connected) {
-      // If a flash/write job is armed, catch VBUS drop immediately!
-      if (gunkdong_powerloss_is_armed() && !gunkdong_ble_is_cobs_active()) {
-        gunkdong_powerloss_on_host_disconnect();
-      }
-      const uint32_t now_ms = millis();
-      if (s_usb_drop_since_ms == 0U) {
-        s_usb_drop_since_ms = (now_ms == 0U) ? 1U : now_ms;
-      } else if ((uint32_t)(now_ms - s_usb_drop_since_ms) >= 350U &&
-                 s_usb_proto != PROTO_J2534_RPC &&
-                 (s_usb_proto != PROTO_COBS_NATIVE || s_last_usb_rx_ms == 0U ||
-                  (uint32_t)(now_ms - s_last_usb_rx_ms) >= 4500UL)) {
-        s_was_usb_connected = false;
-        s_usb_drop_since_ms = 0U;
-        switch_usb_protocol(PROTO_IDLE_DETECT);
+  } else if (s_usb_dtr_live) {
+    if (!s_was_usb_dtr_live) {
+      s_was_usb_dtr_live    = true;
+      s_usb_saw_dtr_session = true;
+      (void)Serial.isConnected(); // Kick HWCDC TX interrupt arming immediately
+      gunkdong_ble_force_disconnect();
+      gunkdong_cobs_clear_ble_rx();
+      if (s_usb_proto == PROTO_IDLE_DETECT &&
+          !gunkdong_powerloss_is_armed() &&
+          !gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+        gunkdong_isotp_reset();
+        gunkdong_cobs_reset();
       }
     }
+    s_was_usb_connected = true;
+    s_usb_drop_since_ms = 0U;
+  } else if (s_was_usb_dtr_live) {
+    // Host closed COM port (DTR=0) OR yanked USB cable (SOF stopped > 250 ms) -> release within <= 250 ms!
+    s_was_usb_dtr_live    = false;
+    s_usb_saw_dtr_session = false;
+    s_was_usb_connected   = false;
+    s_usb_drop_since_ms   = 0U;
+    s_detect_len          = 0U;
+    gunkdong_fw_ota_on_link_drop((uint8_t)GD_COBS_SINK_USB);
+    if (!gunkdong_ble_is_cobs_active()) {
+      gunkdong_powerloss_on_host_disconnect();
+      gdBlkxC6OnHostLinkChange(false);
+    }
+    switch_usb_protocol(PROTO_IDLE_DETECT);
+  } else if (!s_usb_sof_live && (s_was_usb_connected || s_usb_proto != PROTO_IDLE_DETECT)) {
+    // Non-DTR USB session lost live USB SOFs (cable unplugged) -> release immediately
+    s_was_usb_connected   = false;
+    s_usb_saw_dtr_session = false;
+    s_usb_drop_since_ms   = 0U;
+    s_detect_len          = 0U;
+    gunkdong_fw_ota_on_link_drop((uint8_t)GD_COBS_SINK_USB);
+    if (!gunkdong_ble_is_cobs_active()) {
+      gunkdong_powerloss_on_host_disconnect();
+      gdBlkxC6OnHostLinkChange(false);
+    }
+    switch_usb_protocol(PROTO_IDLE_DETECT);
   }
 
   gunkdong_twai_service();
   process_usb_rx();
-  // Release bench PC-USB stray ASCII latch (15 s) or unplugged USB-C OTG COBS latch (5 s)
-  const bool slcan_listening = (s_usb_proto == PROTO_SLCAN_ASCII) && gunkdong_slcan_is_open() && Serial.isConnected();
-  const bool elm_listening   = (s_usb_proto == PROTO_ELM327_STN)  && gunkdong_elm_is_monitoring() && Serial.isConnected();
-  if ((s_usb_proto == PROTO_ELM327_STN || s_usb_proto == PROTO_SLCAN_ASCII) &&
-      !slcan_listening && !elm_listening &&
-      s_last_usb_rx_ms != 0U &&
-      (uint32_t)(millis() - s_last_usb_rx_ms) > USB_ASCII_IDLE_TIMEOUT_MS) {
-    switch_usb_protocol(PROTO_IDLE_DETECT);
-  } else if (s_usb_proto == PROTO_COBS_NATIVE && !gunkdong_powerloss_is_armed() &&
-             !gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS) &&
-             !gunkdong_fw_ota_is_active() &&
-             s_last_usb_rx_ms != 0U &&
-             (uint32_t)(millis() - s_last_usb_rx_ms) > 5000UL) {
-    s_was_usb_connected = false;
-    s_usb_drop_since_ms = 0U;
-    switch_usb_protocol(PROTO_IDLE_DETECT);
+  // Release DTR=0 bench stray ASCII latch (15 s) or DTR=0 COBS latch (5 s);
+  // NEVER drop while s_usb_dtr_live is true (PC COM port actively held open with live SOF + DTR=1)!
+  const bool slcan_listening = (s_usb_proto == PROTO_SLCAN_ASCII) && gunkdong_slcan_is_open() && s_usb_sof_live;
+  const bool elm_listening   = (s_usb_proto == PROTO_ELM327_STN)  && gunkdong_elm_is_monitoring() && s_usb_sof_live;
+  if (!s_usb_dtr_live) {
+    if ((s_usb_proto == PROTO_ELM327_STN || s_usb_proto == PROTO_SLCAN_ASCII) &&
+        !slcan_listening && !elm_listening &&
+        s_last_usb_rx_ms != 0U &&
+        (uint32_t)(millis() - s_last_usb_rx_ms) > USB_ASCII_IDLE_TIMEOUT_MS) {
+      switch_usb_protocol(PROTO_IDLE_DETECT);
+    } else if (s_usb_proto == PROTO_COBS_NATIVE && !gunkdong_powerloss_is_armed() &&
+               !gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS) &&
+               !gunkdong_fw_ota_is_active() &&
+               s_last_usb_rx_ms != 0U &&
+               (uint32_t)(millis() - s_last_usb_rx_ms) > 5000UL) {
+      s_was_usb_connected = false;
+      s_usb_drop_since_ms = 0U;
+      switch_usb_protocol(PROTO_IDLE_DETECT);
+    }
   }
   { // gunkdong_ble_pre_rx_tick: flush pending ELM->COBS handover disconnects before ELM TX
     const bool pre_awake = gunkdong_vehicle_is_bus_awake() ||
                            gdBlkxC6OwnsBus(CAN_BUS_PBUS) || gdBlkxC6OwnsBus(CAN_BUS_IBUS);
     const bool pre_ascii = slcan_listening || elm_listening || ((s_last_usb_rx_ms != 0U) &&
                            ((uint32_t)(millis() - s_last_usb_rx_ms) <= USB_ASCII_IDLE_TIMEOUT_MS));
-    const bool pre_usb = (s_usb_proto == PROTO_COBS_NATIVE ||
+    const bool pre_usb = s_usb_dtr_live ||
+                         (s_usb_proto == PROTO_COBS_NATIVE ||
                           s_usb_proto == PROTO_J2534_RPC   ||
                           s_usb_proto == PROTO_GVRET_BINARY) ||
                          (s_usb_proto != PROTO_IDLE_DETECT && gunkdong_kline_get_active_pin() != 0U) ||
@@ -754,7 +836,7 @@ void loop() {
     gunkdong_cobs_service();
   } else if (s_usb_proto == PROTO_ELM327_STN) {
     gunkdong_elm_service();
-  } else if (s_usb_proto == PROTO_IDLE_DETECT) {
+  } else if (!s_usb_dtr_live && s_usb_proto == PROTO_IDLE_DETECT) {
     if (gunkdong_ble_is_cobs_active()) {
       gunkdong_cobs_service();
     } else if (gunkdong_ble_is_elm_active()) {
@@ -771,6 +853,7 @@ void loop() {
   const bool usb_ascii_active = slcan_listening || elm_listening || ((s_last_usb_rx_ms != 0U) &&
                                 ((uint32_t)(millis() - s_last_usb_rx_ms) <= USB_ASCII_IDLE_TIMEOUT_MS));
   const bool usb_host_active =
+      s_usb_dtr_live ||
       (s_usb_proto == PROTO_COBS_NATIVE ||
        s_usb_proto == PROTO_J2534_RPC   ||
        s_usb_proto == PROTO_GVRET_BINARY) ||

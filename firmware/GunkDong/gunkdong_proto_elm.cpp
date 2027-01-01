@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "gunkdong_proto_elm.h"
+#include "gd_blkx_c6.h"
 #include "gunkdong_pins.h"
 #include "gunkdong_attest.h"
 #include "gunkdong_isotp.h"
@@ -413,15 +414,21 @@ void apply_protocol_hardware(ElmProto p) {
   if (p == EP_SWCAN11_33K || p == EP_SWCAN29_33K) {
     s_can_bus = CAN_BUS_IBUS;
     s_can_ext = (p == EP_SWCAN29_33K);
-    gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, true);
+    if (!gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+      gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, true);
+    }
   } else if (p == EP_CAN11_250K || p == EP_CAN29_250K) {
     s_can_bus = CAN_BUS_PBUS;
     s_can_ext = (p == EP_CAN29_250K);
-    gunkdong_twai_reconfig(CAN_BUS_PBUS, 250000UL, false, true);
+    if (!gdBlkxC6OwnsBus(CAN_BUS_PBUS)) {
+      gunkdong_twai_reconfig(CAN_BUS_PBUS, 250000UL, false, true);
+    }
   } else if (p == EP_CAN11_500K || p == EP_CAN29_500K || p == EP_AUTO) {
     s_can_bus = CAN_BUS_PBUS;
     s_can_ext = (p == EP_CAN29_500K);
-    gunkdong_twai_reconfig(CAN_BUS_PBUS, 500000UL, false, true);
+    if (!gdBlkxC6OwnsBus(CAN_BUS_PBUS)) {
+      gunkdong_twai_reconfig(CAN_BUS_PBUS, 500000UL, false, true);
+    }
   }
 
   if (!s_tx_id_custom) {
@@ -497,6 +504,10 @@ bool execute_can_exchange(uint32_t tx_id, bool is_ext, const uint8_t *payload,
                           bool suppress_err_output = false, bool *out_unacked_bus = nullptr) {
   if (out_unacked_bus != nullptr) {
     *out_unacked_bus = false;
+  }
+  if (gdBlkxC6OwnsBus(s_can_bus) || payload_len > ISOTP_CLASSIC_MAX_PDU_LEN) {
+    if (!suppress_err_output) write_line("CAN ERROR");
+    return false;
   }
   clear_local_can();
   gunkdong_twai_service();
@@ -893,7 +904,7 @@ void handle_stpx_command(const char *args) {
     } else if (key == 'L') {
       has_len = true;
       const unsigned long dl = strtoul(token, nullptr, 10);
-      if (dl == 0 || dl > ISOTP_MAX_PDU_SIZE) {
+      if (dl == 0 || dl > ISOTP_CLASSIC_MAX_PDU_LEN) {
         write_line("?");
         return;
       }
@@ -1391,7 +1402,9 @@ void gunkdong_elm_execute_line(const char *raw_line) {
     } else if (strcmp(cmd, "CRA") == 0 || strcmp(cmd, "AR") == 0) {
       s_rx_custom = false;
       sync_default_rx_for_tx();
-      gunkdong_twai_set_filter(s_can_bus, 0, 0, false);
+      if (!gdBlkxC6OwnsBus(s_can_bus)) {
+        gunkdong_twai_set_filter(s_can_bus, 0, 0, false);
+      }
       write_line("OK");
     } else if (strncmp(cmd, "CRA", 3) == 0) {
       bool ext = false;
@@ -1528,6 +1541,11 @@ void gunkdong_elm_execute_line(const char *raw_line) {
       }
       return;
     } else if (strncmp(st, "CSWM", 4) == 0 && st[4] >= '0' && st[4] <= '3') {
+      if (gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+        write_line("CAN ERROR");
+        write_prompt();
+        return;
+      }
       // STN1170 Single-Wire CAN Transceiver Mode (TH8056KDC):
       //   0 = Sleep (0,0), 1 = 83.333k High-Speed (1,0),
       //   2 = 12V HVWU wake pulse (0,1 -> 150ms settle), 3 = 33.333k Normal (1,1)
@@ -1549,6 +1567,11 @@ void gunkdong_elm_execute_line(const char *raw_line) {
       snprintf(brs, sizeof(brs), "%lu", (unsigned long)gunkdong_twai_get_bitrate(s_can_bus));
       write_line(brs);
     } else if (strncmp(st, "PBR", 3) == 0 && st[3] >= '0' && st[3] <= '9') {
+      if (gdBlkxC6OwnsBus(s_can_bus)) {
+        write_line("CAN ERROR");
+        write_prompt();
+        return;
+      }
       const uint32_t br = (uint32_t)strtoul(&st[3], nullptr, 10);
       const bool ok = gunkdong_twai_reconfig(s_can_bus, br, false, true);
       write_line(ok ? "OK" : "?");

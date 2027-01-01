@@ -36,10 +36,11 @@ int8_t   gunkdong_ble_get_rssi();
 
 // 1-to-1 handheld lifetime binding (bound_host_id persisted in "gd_ble" NVS) + Windows Suite PC coexistence
 uint32_t gunkdong_ble_get_bound_host_id();
-bool     gunkdong_ble_cobs_peer_authorized();  // true on USB-C, or authenticated BLE COBS peer
-void     gunkdong_ble_cobs_try_auth(uint32_t host_bind_id);
-void     gunkdong_ble_cobs_try_suite_auth(uint32_t host_bind_id, uint32_t suite_magic);
+bool     gunkdong_ble_cobs_peer_authorized();  // true ONLY for authenticated BLE COBS peer
+void     gunkdong_ble_cobs_try_auth(uint32_t host_bind_id, bool from_usb = false);
+void     gunkdong_ble_cobs_try_suite_auth(uint32_t host_bind_id, uint32_t suite_magic, bool from_usb = false);
 void     gunkdong_ble_on_boot_button_tap();    // < 400 ms GPIO9 tap: 60s pairing window + wake BLE
+void     gunkdong_ble_force_disconnect();      // Immediate BLE disconnect & adv stop on USB takeover
 
 int      gunkdong_ble_cobs_available();
 int      gunkdong_ble_cobs_read();

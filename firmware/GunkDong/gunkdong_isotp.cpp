@@ -227,7 +227,7 @@ const IsotpConfig &gunkdong_isotp_get_config() {
 }
 
 bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len) {
-  if (!s_cfg.enabled || pdu == nullptr || len == 0 || len > ISOTP_MAX_PDU_SIZE) {
+  if (!s_cfg.enabled || pdu == nullptr || len == 0 || len > ISOTP_CLASSIC_MAX_PDU_LEN) {
     return false;
   }
   if (!s_cfg.is_ext && !gunkdong_is_safe_sdm_isotp_tx(s_cfg.tx_id, pdu, len)) {
@@ -393,7 +393,7 @@ bool gunkdong_isotp_on_can_rx(const GunkCanMsg &msg) {
       return false;
     }
     const uint16_t ff_len = (uint16_t)(((uint16_t)(msg.data[0] & 0x0FU) << 8) | msg.data[1]);
-    if (ff_len < 8U || ff_len > ISOTP_MAX_PDU_SIZE) {
+    if (ff_len < 8U || ff_len > ISOTP_CLASSIC_MAX_PDU_LEN) {
       send_flow_control(0x02U, compute_fc_tx_id(msg.id)); // Overflow
       s_rx_state = RX_IDLE;
       return true;

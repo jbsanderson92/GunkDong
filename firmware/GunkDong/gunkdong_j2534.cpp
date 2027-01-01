@@ -18,6 +18,7 @@
  *     Fast Init, and 0x55 auto-baud 5-Baud Init (incl. Saab SRS KW82 @ 8192 baud).
  */
 #include "gunkdong_j2534.h"
+#include "gd_blkx_c6.h"
 #include "gunkdong_pins.h"
 #include "gunkdong_isotp.h"
 #include "gunkdong_kline.h"
@@ -487,7 +488,7 @@ bool is_supported_ibus_baud(uint32_t br) {
 }
 
 void configure_can_bus_for_channel(const J2534Channel &ch) {
-  if (ch.pins_pending) return;
+  if (ch.pins_pending || gdBlkxC6OwnsBus(ch.bus)) return;
   const bool filter_ext_only = ((ch.flags & J2534_FLG_CAN_29BIT_ID) != 0) &&
                                ((ch.flags & J2534_FLG_CAN_ID_BOTH) == 0);
   if (ch.bus == CAN_BUS_PBUS) {
@@ -503,7 +504,7 @@ void configure_can_bus_for_channel(const J2534Channel &ch) {
 }
 
 void sync_isotp_from_channel(const J2534Channel &ch, uint32_t tx_id) {
-  if (ch.pins_pending) return;
+  if (ch.pins_pending || gdBlkxC6OwnsBus(ch.bus)) return;
   IsotpConfig icfg = gunkdong_isotp_get_config();
   icfg.enabled     = true;
   icfg.bus         = ch.bus;
@@ -595,6 +596,9 @@ void pump_kline_rx_frames() {
 GdTwaiTxStatus transmit_can_or_hvwu(const J2534Channel &ch, uint32_t can_id, bool extd,
                                     uint32_t tx_flags, const uint8_t *payload, uint8_t dlc,
                                     uint32_t timeout_ms) {
+  if (gdBlkxC6OwnsBus(ch.bus)) {
+    return GD_TWAI_TX_DISABLED;
+  }
   const int wait_ms = (timeout_ms == 0UL) ? 35 : ((timeout_ms > 250UL) ? 250 : (int)timeout_ms);
   const bool hv_wake = (ch.bus == CAN_BUS_IBUS) &&
                        ((tx_flags & (J2534_FLG_SW_CAN_HV_TX | J2534_FLG_SW_CAN_HV_TX_ALT)) != 0);
@@ -847,8 +851,13 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
           }
           sent_cnt++;
         } else if (ch->is_isotp) {
-          if (wm.data_size < 5U || wm.data_size > GD_ISOTP_MAX_LEN) {
+          static constexpr uint16_t J2534_MAX_CLASSIC_ISOTP_WIRE = 4U + ISOTP_CLASSIC_MAX_PDU_LEN; // 4099 B
+          if (wm.data_size < 5U || wm.data_size > J2534_MAX_CLASSIC_ISOTP_WIRE) {
             send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_INVALID_MSG, sent_cnt);
+            return;
+          }
+          if (gdBlkxC6OwnsBus(ch->bus)) {
+            send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_FAILED, (0xB0FFUL << 16) | (sent_cnt & 0xFFFFUL));
             return;
           }
           const uint16_t pdu_len = (uint16_t)(wm.data_size - 4U);
@@ -1167,8 +1176,9 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
           break;
 
         case IOCTL_SW_CAN_HS:
-          if (ch->is_kline || ch->bus != CAN_BUS_IBUS) {
-            send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_NOT_SUPPORTED, 0UL);
+          if (ch->is_kline || ch->bus != CAN_BUS_IBUS || gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+            send_j2534_rsp(hdr.op, hdr.seq,
+                           gdBlkxC6OwnsBus(CAN_BUS_IBUS) ? J2534_ERR_FAILED : J2534_ERR_NOT_SUPPORTED, 0UL);
             break;
           }
           gunkdong_swcan_set_mode(SWCAN_MODE_HS_83K, true);
@@ -1177,8 +1187,9 @@ void handle_j2534_op(const GdJ2534Hdr &hdr, const uint8_t *pl) {
           break;
 
         case IOCTL_SW_CAN_NS:
-          if (ch->is_kline || ch->bus != CAN_BUS_IBUS) {
-            send_j2534_rsp(hdr.op, hdr.seq, J2534_ERR_NOT_SUPPORTED, 0UL);
+          if (ch->is_kline || ch->bus != CAN_BUS_IBUS || gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+            send_j2534_rsp(hdr.op, hdr.seq,
+                           gdBlkxC6OwnsBus(CAN_BUS_IBUS) ? J2534_ERR_FAILED : J2534_ERR_NOT_SUPPORTED, 0UL);
             break;
           }
           gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, true);

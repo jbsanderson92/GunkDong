@@ -35,6 +35,7 @@ namespace {
 struct C6FwOtaSession {
   GdFwOtaState          state          = GD_OTA_STATE_IDLE;
   uint8_t               sessionId      = 0U;
+  uint8_t               ownerSink      = 0xFFU;
   bool                  handleOpen     = false;
   esp_ota_handle_t      handle         = 0U;
   const esp_partition_t *targetPart    = nullptr;
@@ -196,12 +197,20 @@ bool gunkdong_fw_ota_is_active() {
 void gunkdong_fw_ota_abort_active() {
   cleanupOpenHandle();
   s_ota.state         = GD_OTA_STATE_IDLE;
+  s_ota.ownerSink     = 0xFFU;
   s_ota.targetPart    = nullptr;
   s_ota.totalBytes    = 0UL;
   s_ota.stagedBytes   = 0UL;
   s_ota.runningCrc32  = 0UL;
   s_ota.rebootPending = false;
   setMsg("aborted");
+}
+
+void gunkdong_fw_ota_on_link_drop(uint8_t sink_id) {
+  if (s_ota.state == GD_OTA_STATE_RECEIVING && s_ota.ownerSink == sink_id) {
+    gunkdong_fw_ota_abort_active();
+    setMsg("link_dropped");
+  }
 }
 
 void gunkdong_fw_ota_service() {
@@ -220,11 +229,21 @@ bool gunkdong_fw_ota_handle_cmd(uint8_t cmd,
                                 uint8_t seq,
                                 const uint8_t *payload,
                                 uint16_t payload_len,
-                                GdFwOtaSendFn send_fn) {
+                                GdFwOtaSendFn send_fn,
+                                uint8_t sink_id) {
   if (cmd < GD_CMD_FW_OTA_BEGIN || cmd > GD_CMD_FW_OTA_QUERY) {
     return false;
   }
   if (!send_fn) {
+    return true;
+  }
+  if (cmd != GD_CMD_FW_OTA_QUERY &&
+      (s_ota.state == GD_OTA_STATE_RECEIVING || s_ota.rebootPending) &&
+      s_ota.ownerSink != 0xFFU && s_ota.ownerSink != sink_id) {
+    GdFwOtaRsp rsp{};
+    setMsg("ota_other_link_busy");
+    fillOtaRsp(rsp, GD_OTA_ERR_STATE);
+    (void)send_fn(GD_RSP_FW_OTA, seq, &rsp, sizeof(rsp));
     return true;
   }
 
@@ -299,6 +318,7 @@ bool gunkdong_fw_ota_handle_cmd(uint8_t cmd,
 
       s_ota.state         = GD_OTA_STATE_RECEIVING;
       s_ota.sessionId     = (req.session_id != 0U) ? req.session_id : 1U;
+      s_ota.ownerSink     = sink_id;
       s_ota.handleOpen    = true;
       s_ota.handle        = h;
       s_ota.targetPart    = next;

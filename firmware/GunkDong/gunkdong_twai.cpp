@@ -81,6 +81,9 @@ volatile uint32_t s_twai_err_isr_cnt = 0;
 
 volatile uint16_t s_can_snoop_vbat_mv = 0;
 volatile uint32_t s_can_snoop_ms      = 0;
+// IRAM-safe cached VBAT in mV updated ONLY in task context (NEVER sample SAR ADC inside ISRs!)
+static volatile uint16_t s_vbat_cached_mv = 0U;
+static uint32_t          s_vbat_cache_ms  = 0U;
 
 // v2.1.0 Persisted Capless GPIO0 VBAT Calibration (Default: 220k / 15k = 15667 milli-ratio, 0 mV offset)
 static constexpr uint32_t kVbatNvsMagic     = 0x47564231UL; // 'GVB1'
@@ -277,7 +280,7 @@ bool IRAM_ATTR on_twai_tx_done_isr(twai_node_handle_t handle,
       }
     }
     if (!edata->is_tx_success) {
-      if (gunkdong_peek_vbat_mv() >= 8000U) { ctx->err_pulse_pending = true; }
+      if (s_vbat_cached_mv >= 8000U) { ctx->err_pulse_pending = true; }
       ctx->tx_fail_recovery_pending = true;
       ctx->tx_fail_ms = (uint32_t)(xTaskGetTickCountFromISR() * portTICK_PERIOD_MS);
     } else {
@@ -345,7 +348,7 @@ bool IRAM_ATTR on_twai_state_change_isr(twai_node_handle_t handle,
   if (ctx != nullptr && edata != nullptr) {
     if (edata->new_sta == TWAI_ERROR_BUS_OFF) {
       ctx->bus_off_latched = true;
-      if (gunkdong_peek_vbat_mv() >= 8000U) { ctx->err_pulse_pending = true; }
+      if (s_vbat_cached_mv >= 8000U) { ctx->err_pulse_pending = true; }
     } else if (edata->new_sta == TWAI_ERROR_ACTIVE) {
       ctx->bus_off_latched = false;
     }
@@ -353,7 +356,7 @@ bool IRAM_ATTR on_twai_state_change_isr(twai_node_handle_t handle,
   return false;
 }
 
-bool on_twai_error_isr(twai_node_handle_t handle,
+bool IRAM_ATTR on_twai_error_isr(twai_node_handle_t handle,
                        const twai_error_event_data_t *edata,
                        void *user_ctx) {
   (void)handle;
@@ -368,7 +371,7 @@ bool on_twai_error_isr(twai_node_handle_t handle,
       }
     }
     if (tx_active) {
-      if (gunkdong_peek_vbat_mv() >= 8000U) { ctx->err_pulse_pending = true; }
+      if (s_vbat_cached_mv >= 8000U) { ctx->err_pulse_pending = true; }
     }
   }
   return false;
@@ -516,6 +519,8 @@ bool gunkdong_twai_init() {
   (void)rtc_gpio_pullup_dis((gpio_num_t)PIN_VBAT_ADC);
   (void)rtc_gpio_pulldown_dis((gpio_num_t)PIN_VBAT_ADC);
   (void)gpio_pulldown_dis((gpio_num_t)PIN_VBAT_ADC);
+  s_vbat_cached_mv = gunkdong_read_vbat_mv(nullptr);
+  s_vbat_cache_ms  = millis();
 
   SemaphoreHandle_t prev_mtx[CAN_BUS_COUNT] = {s_bus[0].mtx, s_bus[1].mtx};
   memset(s_bus, 0, sizeof(s_bus));
@@ -828,6 +833,10 @@ void gunkdong_twai_rx_clear(uint8_t bus) {
 
 void gunkdong_twai_service() {
   const uint32_t now_ms = millis();
+  if (s_host_can_active && (s_vbat_cache_ms == 0U || (uint32_t)(now_ms - s_vbat_cache_ms) >= 500UL)) {
+    s_vbat_cache_ms  = (now_ms != 0U) ? now_ms : 1U;
+    s_vbat_cached_mv = gunkdong_read_vbat_mv(nullptr);
+  }
   for (uint8_t b = 0; b < CAN_BUS_COUNT; ++b) {
     BusContext &ctx = s_bus[b];
     if (ctx.rx_pulse_pending) {
@@ -836,7 +845,9 @@ void gunkdong_twai_service() {
     }
     if (ctx.err_pulse_pending) {
       ctx.err_pulse_pending = false;
-      if (gunkdong_peek_vbat_mv() >= 8000U) { gunkdong_led_pulse_error(150); }
+      s_vbat_cache_ms  = (now_ms != 0U) ? now_ms : 1U;
+      s_vbat_cached_mv = gunkdong_read_vbat_mv(nullptr);
+      if (s_vbat_cached_mv >= 8000U) { gunkdong_led_pulse_error(150); }
     }
 
     if (ctx.mtx != nullptr && xSemaphoreTake(ctx.mtx, 0) != pdTRUE) {
@@ -997,6 +1008,8 @@ uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
     if (out_adc_populated != nullptr) {
       *out_adc_populated = true;
     }
+    s_vbat_cached_mv = phys_mv;
+    s_vbat_cache_ms  = millis();
     return phys_mv;
   }
 
@@ -1007,8 +1020,12 @@ uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
   // Graceful fallback ONLY to fresh (<= 1500 ms) live CAN battery telemetry; otherwise 0 mV
   if (s_can_snoop_vbat_mv != 0U && s_can_snoop_ms != 0U &&
       (uint32_t)(millis() - s_can_snoop_ms) <= VBAT_CAN_FRESH_MAX_MS) {
+    s_vbat_cached_mv = s_can_snoop_vbat_mv;
+    s_vbat_cache_ms  = millis();
     return s_can_snoop_vbat_mv;
   }
+  s_vbat_cached_mv = 0U;
+  s_vbat_cache_ms  = millis();
   return 0U;
 }
 
@@ -1017,6 +1034,9 @@ void gunkdong_twai_note_can_vbat_mv(uint16_t mv) {
     const uint32_t now_ms = millis();
     s_can_snoop_vbat_mv = mv;
     s_can_snoop_ms = (now_ms != 0U) ? now_ms : 1U;
+    if (s_vbat_cached_mv == 0U) {
+      s_vbat_cached_mv = mv;
+    }
   }
 }
 

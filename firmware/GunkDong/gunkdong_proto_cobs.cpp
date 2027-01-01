@@ -24,6 +24,7 @@
 #include <string.h>
 
 extern GdActiveMode gunkdong_get_effective_mode();
+extern bool gunkdong_is_usb_host_attached();
 
 namespace {
 
@@ -280,11 +281,11 @@ bool ble_sink_admit(const GunkCobsHdr &hdr, const uint8_t *payload) {
     if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReqV2)) {
       GdHelloAuthReqV2 auth2;
       memcpy(&auth2, payload, sizeof(auth2));
-      gunkdong_ble_cobs_try_suite_auth(auth2.host_bind_id, auth2.suite_magic);
+      gunkdong_ble_cobs_try_suite_auth(auth2.host_bind_id, auth2.suite_magic, true);
     } else if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReq)) {
       GdHelloAuthReq auth;
       memcpy(&auth, payload, sizeof(auth));
-      gunkdong_ble_cobs_try_auth(auth.host_bind_id);
+      gunkdong_ble_cobs_try_auth(auth.host_bind_id, true);
     }
     return true;   // wired USB-C always trusted (and can always clear / rebind)
   }
@@ -292,11 +293,11 @@ bool ble_sink_admit(const GunkCobsHdr &hdr, const uint8_t *payload) {
   if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReqV2)) {
     GdHelloAuthReqV2 auth2;
     memcpy(&auth2, payload, sizeof(auth2));
-    gunkdong_ble_cobs_try_suite_auth(auth2.host_bind_id, auth2.suite_magic);
+    gunkdong_ble_cobs_try_suite_auth(auth2.host_bind_id, auth2.suite_magic, false);
   } else if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReq)) {
     GdHelloAuthReq auth;
     memcpy(&auth, payload, sizeof(auth));
-    gunkdong_ble_cobs_try_auth(auth.host_bind_id);
+    gunkdong_ble_cobs_try_auth(auth.host_bind_id, false);
   }
   if (!gunkdong_ble_cobs_peer_authorized()) {
     if (hdr.cmd == GD_CMD_BLE_SET_CFG && hdr.payload_len >= sizeof(GdBleConfig)) {
@@ -304,7 +305,7 @@ bool ble_sink_admit(const GunkCobsHdr &hdr, const uint8_t *payload) {
       memcpy(&bcfg, payload, sizeof(bcfg));
       if (bcfg.require_bonding == GD_BLE_BIND_HOST_REQ &&
           bcfg.passkey != 0U && bcfg.clear_bonds == 0U) {
-        gunkdong_ble_cobs_try_auth(bcfg.passkey);
+        gunkdong_ble_cobs_try_auth(bcfg.passkey, false);
       }
     }
     if (!gunkdong_ble_cobs_peer_authorized()) {
@@ -348,7 +349,8 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
   if (gdBlkxC6OnHostFrame(hdr.cmd, hdr.seq, payload, hdr.payload_len)) {
     return;
   }
-  if (gunkdong_fw_ota_handle_cmd(hdr.cmd, hdr.seq, payload, hdr.payload_len, gunkdong_cobs_send_packet)) {
+  if (gunkdong_fw_ota_handle_cmd(hdr.cmd, hdr.seq, payload, hdr.payload_len,
+                                 gunkdong_cobs_send_packet, (uint8_t)s_active_sink)) {
     return;
   }
 
@@ -428,6 +430,10 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
+      if (gdBlkxC6OwnsBus(req.bus)) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY);
+        break;
+      }
       s_bench_override = (req.enable & 0x80U) != 0U;
       const bool want_en = (req.enable & 0x01U) != 0U;
       const uint32_t br = (req.bitrate != 0) ? req.bitrate : gunkdong_twai_get_bitrate(req.bus);
@@ -467,6 +473,10 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
+      if (gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY);
+        break;
+      }
       GunkSwcanModeReq req;
       memcpy(&req, payload, sizeof(req));
       if (!is_obd_car_power_ok()) {
@@ -501,6 +511,14 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       }
       GunkRawCanFrame f;
       memcpy(&f, payload, sizeof(f));
+      if (f.bus >= CAN_BUS_COUNT) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
+        break;
+      }
+      if (gdBlkxC6OwnsBus(f.bus)) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY);
+        break;
+      }
       const bool extd = (f.flags & 0x01U) != 0;
       const bool rtr  = (f.flags & 0x02U) != 0;
       if (!extd && (rtr ? gunkdong_is_sdm_airbag_tx_id(f.can_id)
@@ -540,6 +558,10 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
+      if (gdBlkxC6OwnsBus(req.bus)) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY);
+        break;
+      }
       IsotpConfig icfg;
       memset(&icfg, 0, sizeof(icfg));
       icfg.enabled = (req.enable != 0) && is_obd_car_power_ok();
@@ -570,9 +592,14 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       }
       GunkIsotpPduHdr ph;
       memcpy(&ph, payload, sizeof(ph));
-      if (ph.pdu_len == 0 || ph.pdu_len > GD_ISOTP_MAX_LEN ||
+      if (ph.pdu_len == 0 || ph.pdu_len > ISOTP_CLASSIC_MAX_PDU_LEN ||
           hdr.payload_len < (sizeof(GunkIsotpPduHdr) + ph.pdu_len)) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
+        break;
+      }
+      const uint8_t target_bus = (ph.bus < CAN_BUS_COUNT) ? ph.bus : gunkdong_isotp_get_config().bus;
+      if (gdBlkxC6OwnsBus(target_bus)) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY);
         break;
       }
       if (!is_obd_car_power_ok()) {
@@ -1345,6 +1372,10 @@ void gunkdong_cobs_reset() {
   s_usb_handoff_len = 0;
 }
 
+void gunkdong_cobs_clear_ble_rx() {
+  s_rx_enc_ble_len = 0U;
+}
+
 bool gunkdong_cobs_take_idle_handoff(uint8_t *out_replay, size_t *out_len, size_t cap) {
   if (!s_usb_idle_handoff) {
     return false;
@@ -1595,7 +1626,7 @@ bool gunkdong_cobs_is_host_link_up() {
   if (s_active_sink == GD_COBS_SINK_BLE) {
     return gunkdong_ble_is_cobs_connected();
   }
-  return Serial.isConnected();
+  return gunkdong_is_usb_host_attached();
 }
 
 bool gunkdong_cobs_send_packet(uint8_t cmd, uint8_t seq, const void *payload, uint16_t payload_len) {

@@ -39,6 +39,13 @@
 | **`GunkDongleSuite_9440_Windows_x64_v3.0.0.zip`** | Windows 10/11 x64 Standalone Bundle (`GunkDongleSuite_9440.exe` + `Gunk68K.exe` + DLLs) | **[Download `GunkDongleSuite_9440_Windows_x64_v3.0.0.zip`](https://github.com/jbsanderson92/GunkDongleStudio/releases/download/v3.0.0/GunkDongleSuite_9440_Windows_x64_v3.0.0.zip)** |
 | **`GunkDiag_ESP32P4_v3.0.0.zip`** | 16 MB `ESP32-P4` 3.5" Handheld (`FullFlash_0x0.bin` `app0+app1` + `Update_app0.bin`) | **[Download `GunkDiag_ESP32P4_v3.0.0.zip`](https://github.com/jbsanderson92/GunkDiag/releases/download/v3.0.0/GunkDiag_ESP32P4_v3.0.0.zip)** |
 
+
+> [!IMPORTANT]
+> **One Active Controller at a Time (`USB-C` Priority + Direct Windows Bluetooth LE):**  
+> - `GunkDong` serves **one active controller at once**: either **`GunkDongleSuite_9440.exe` / `Gunk68K.exe`** on Windows (USB-C or Bluetooth LE) **or** the **`GunkDiag` Handheld** (USB-C OTG or BLE 5.0). Both host bindings (`pcid` + `bhid`) stay saved in NVS, **one active at a time**—disconnect the Handheld or close the PC USB port (`DTR=0`) before switching hosts. An open USB-C port (`DTR=1` with live USB `SOF`) immediately preempts Bluetooth LE and resumes BLE advertising within `250 ms` of port close or cable unplug.  
+> - **Windows 10/11 Bluetooth LE:** Simply turn **Bluetooth ON** in Windows Quick Settings and click **Connect** inside `GunkDongleSuite_9440.exe` or `Gunk68K.exe`. **Do NOT pair `GunkDong` in *Windows Settings › Bluetooth & devices***—the Suite connects directly over WinRT GATT, and an OS-level pairing can hold the link in the background and hide the dongle from the Suite.  
+> - **Why NXP `TJA` (`TJA1040` / `TJA1050` / `TJA1051T/3`) Is Mentioned Alongside `SN65HVD230` (`VP230`):** NXP `TJA`-series transceivers are the factory `500 kbps` P-Bus HS-CAN transceivers soldered onboard most vehicle modules (`CIM`, `ECM`, `TCM`, `MIU`, `ESP`). The DIY `GunkDong` BOM specifies `3.3 V` single-supply **`SN65HVD230` (`VP230`)** for simple `3.3 V`-only `ESP32-C6` wiring; if building a custom PCB with **`TJA1051T/3`** to match the vehicle modules' transceiver family, note it is **not** pin-equivalent to a `3.3 V` `VP230` breakout (`TJA1051T/3` requires **`5 V` on `Pin 3 VCC`**, **`3.3 V` on `Pin 5 VIO`**, and `Pin 8 S = GND`).
+
 ---
 
 <!-- GUNKDONG-PAYPAL-START -->

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "gunkdong_proto_gvret.h"
+#include "gd_blkx_c6.h"
 #include "gunkdong_led.h"
 #include "esp_timer.h"
 #include <string.h>
@@ -59,6 +60,9 @@ uint32_t read_u32_le(const uint8_t *src) {
 }
 
 void apply_gvret_bus_word(uint8_t bus, uint32_t cfg_word) {
+  if (gdBlkxC6OwnsBus(bus)) {
+    return;
+  }
   if ((cfg_word & 0x80000000UL) != 0) {
     const bool en     = (cfg_word & 0x40000000UL) != 0;
     const bool listen = (cfg_word & 0x20000000UL) != 0;
@@ -230,7 +234,7 @@ bool gunkdong_gvret_feed_byte(uint8_t b) {
         const bool extd = (raw_id & 0x80000000UL) != 0;
         const uint32_t can_id = raw_id & (extd ? 0x1FFFFFFFUL : 0x7FFUL);
         const uint8_t bus = (s_buf[4] == 1U) ? CAN_BUS_IBUS : CAN_BUS_PBUS;
-        if (s_sub_cmd == GV_BUILD_CAN_FRAME) {
+        if (s_sub_cmd == GV_BUILD_CAN_FRAME && !gdBlkxC6OwnsBus(bus)) {
           gunkdong_led_pulse_tx();
           gunkdong_twai_tx(bus, can_id, extd, false, &s_buf[6], s_tx_expected_dlc, 15);
         }
@@ -250,7 +254,7 @@ bool gunkdong_gvret_feed_byte(uint8_t b) {
     }
 
     case ST_ONE_ARG: {
-      if (s_sub_cmd == GV_SET_SW_MODE) {
+      if (s_sub_cmd == GV_SET_SW_MODE && !gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
         if (b == 0x10U || b == 0x02U) {
           gunkdong_swcan_hvwu_pulse(0x100U, 5U, 150U);
         } else if (b != 0U) {

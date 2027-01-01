@@ -15,10 +15,12 @@ void gunkdong_fw_ota_mark_boot_valid();
 bool gunkdong_fw_ota_has_dual_slots();
 bool gunkdong_fw_ota_is_active();
 void gunkdong_fw_ota_abort_active();
+void gunkdong_fw_ota_on_link_drop(uint8_t sink_id);
 void gunkdong_fw_ota_service();
 
 bool gunkdong_fw_ota_handle_cmd(uint8_t cmd,
                                 uint8_t seq,
                                 const uint8_t *payload,
                                 uint16_t payload_len,
-                                GdFwOtaSendFn send_fn);
+                                GdFwOtaSendFn send_fn,
+                                uint8_t sink_id = 0U);

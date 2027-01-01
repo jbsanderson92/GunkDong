@@ -26,7 +26,7 @@ static constexpr size_t   kCanIsoQueueLen  = 48U;
 static constexpr size_t   kBurstMaxRecs    = 264U;   // 264 * 16 = 4,224 B (covers 80 & 148-frame bursts)
 static constexpr size_t   kBufSlotCount    = 2U;
 static constexpr size_t   kBufSlotCap      = 4224U;  // 4 * 4,224 = 16,896 B reserved for BUF_READ
-static constexpr size_t   kIsotpMaxPdu     = 4112U;
+static constexpr size_t   kIsotpMaxPdu     = 4095U;  // Classic ISO 15765-2 12-bit FF max
 static constexpr uint16_t kMinVbatValidMv  = 7200U;  // If ADC fitted (>0 mV), <7.2V counts as +12V lost
 
 struct HostFrameMsg {
@@ -110,6 +110,8 @@ static GdBlkxCanRec      s_burstRecs[kBurstMaxRecs];
 static volatile ExecReqType s_execPending = EXEC_NONE;
 static ExecIsotpJob         s_execIsoJob;
 static uint8_t              s_isotpRxBuf[kIsotpMaxPdu];
+static uint8_t              s_strmActiveTxBuf[GD_BLKX_STRM_PDU_MAX];
+static bool                 s_strmTxInFlight = false;
 static uint8_t              s_cmdTxBuf[1400];
 static uint8_t              s_execTxBuf[1400];
 
@@ -419,7 +421,7 @@ static GdBlkxStatus runIsotpTransaction(
   if (outRespLen)    *outRespLen    = 0;
   if (outNrc)        *outNrc        = 0;
   if (outPendingCnt) *outPendingCnt = 0;
-  if (pduLen == 0 || pdu == nullptr) return GD_BLKX_ERR_BAD_ARG;
+  if (pduLen == 0 || pduLen > kIsotpMaxPdu || pdu == nullptr) return GD_BLKX_ERR_BAD_ARG;
   if (((flags & GD_BLKX_RQF_FUNCTIONAL) == 0U) && !gunkdong_is_safe_sdm_isotp_tx(txId, pdu, pduLen)) {
     return GD_BLKX_ERR_BAD_ARG;
   }
@@ -1483,13 +1485,17 @@ static void stepStreamEngine() {
   bool hasBlock         = (st == GD_BLKX_SS_RUNNING && s_strm.count > 0);
   uint16_t blkSeq       = 0;
   uint16_t blkLen       = 0;
-  const uint8_t* blkPtr = nullptr;
 
   if (hasBlock) {
     StrmSlot& sl = s_strm.slots[s_strm.head];
-    blkSeq       = sl.seq;
-    blkLen       = sl.pduLen;
-    blkPtr       = sl.pdu;
+    if (sl.pdu != nullptr && sl.pduLen > 0U && sl.pduLen <= sizeof(s_strmActiveTxBuf)) {
+      blkSeq = sl.seq;
+      blkLen = sl.pduLen;
+      memcpy(s_strmActiveTxBuf, sl.pdu, blkLen);
+      s_strmTxInFlight = true;
+    } else {
+      hasBlock = false;
+    }
   }
   xSemaphoreGive(s_stateMtx);
 
@@ -1497,6 +1503,7 @@ static void stepStreamEngine() {
   readVbatMv(&vbatOk);
   if (!vbatOk) {
     xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+    s_strmTxInFlight   = false;
     strmClearQueueLocked();
     s_strm.state      = GD_BLKX_SS_CLOSED;
     s_strm.lastResult = GD_BLKX_ERR_NO_VBAT;
@@ -1507,7 +1514,7 @@ static void stepStreamEngine() {
     return;
   }
 
-  if (hasBlock && blkPtr != nullptr) {
+  if (hasBlock) {
     GdBlkxStatus res      = GD_BLKX_ERR_TIMEOUT;
     uint8_t      nrc      = 0;
     uint8_t      tries    = 0;
@@ -1520,7 +1527,7 @@ static void stepStreamEngine() {
           cfg.bus, (cfg.expect_sid == 0) ? GD_BLKX_RQF_ANY_SID : 0,
           cfg.tx_id, cfg.rx_id, cfg.func_id,
           cfg.p2_ms, cfg.p2star_ms, 0x00U, 0,
-          blkPtr, blkLen, cfg.expect_sid,
+          s_strmActiveTxBuf, blkLen, cfg.expect_sid,
           s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
       if (res == GD_BLKX_OK || res == GD_BLKX_ERR_NRC || res == GD_BLKX_ERR_PROTOCOL) {
         break;
@@ -1534,6 +1541,7 @@ static void stepStreamEngine() {
     GdBlkxStrmRsp ackEvt;
     bool emitAck = false;
     xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+    s_strmTxInFlight   = false;
     s_strm.lastCanTxMs = nowMs();
     if (s_strm.state == GD_BLKX_SS_RUNNING && s_strm.count > 0 && s_strm.slots[s_strm.head].seq == blkSeq) {
       if (res == GD_BLKX_OK) {
@@ -1731,7 +1739,7 @@ static void handleHostCommand(const HostFrameMsg& m) {
       }
 
       xSemaphoreTake(s_stateMtx, portMAX_DELAY);
-      bool busy = (s_execPending != EXEC_NONE) ||
+      bool busy = (s_execPending != EXEC_NONE) || s_strmTxInFlight ||
                   (s_job.state == GD_BLKX_JS_RUNNING || s_job.state == GD_BLKX_JS_WAIT_KEY) ||
                   (s_strm.state == GD_BLKX_SS_RUNNING && s_strm.count > 0);
       if (!busy) {
@@ -2089,7 +2097,7 @@ static void handleHostCommand(const HostFrameMsg& m) {
       xSemaphoreTake(s_stateMtx, portMAX_DELAY);
       if (len < sizeof(GdBlkxJobCtlReq)) {
         rsp.status = GD_BLKX_ERR_BAD_ARG;
-      } else if (s_execPending != EXEC_NONE || s_strm.state == GD_BLKX_SS_RUNNING) {
+      } else if (s_execPending != EXEC_NONE || s_strmTxInFlight || s_strm.state == GD_BLKX_SS_RUNNING) {
         rsp = s_job.lastRsp;
         rsp.status = GD_BLKX_ERR_BUSY;
       } else if (s_job.state != GD_BLKX_JS_VERIFIED || p[0] != s_job.jobId) {
@@ -2193,7 +2201,8 @@ static void handleHostCommand(const HostFrameMsg& m) {
       xSemaphoreTake(s_stateMtx, portMAX_DELAY);
       if (req.bus > 1U || req.window == 0 || req.pdu_max > GD_BLKX_STRM_PDU_MAX) {
         rsp.status = GD_BLKX_ERR_BAD_ARG;
-      } else if (s_execPending != EXEC_NONE || s_job.state == GD_BLKX_JS_RUNNING || s_job.state == GD_BLKX_JS_WAIT_KEY) {
+      } else if (s_strmTxInFlight || s_execPending != EXEC_NONE ||
+                 s_job.state == GD_BLKX_JS_RUNNING || s_job.state == GD_BLKX_JS_WAIT_KEY) {
         rsp.status = GD_BLKX_ERR_BUSY;
       } else {
         promoteActiveBusAndSwcan();
