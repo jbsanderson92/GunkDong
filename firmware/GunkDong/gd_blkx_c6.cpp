@@ -2131,10 +2131,11 @@ static void handleHostCommand(const HostFrameMsg& m) {
         rsp.status = GD_BLKX_ERR_STATE;
       } else {
         s_job.abortReq = true;
-        if (s_job.state == GD_BLKX_JS_STAGING || s_job.state == GD_BLKX_JS_VERIFIED) {
+        if (s_job.state != GD_BLKX_JS_RUNNING && s_job.state != GD_BLKX_JS_WAIT_KEY) {
           s_job.state          = GD_BLKX_JS_IDLE;
           s_job.lastRsp.state  = GD_BLKX_JS_IDLE;
           s_job.lastRsp.status = GD_BLKX_ERR_ABORTED;
+          saveJobMetaV2(0U, 0U, 0U, false);
         }
         xSemaphoreGive(s_keySem);
         rsp = s_job.lastRsp;

@@ -15,6 +15,19 @@
 [![Report an Issue](https://img.shields.io/badge/Report%20Issues-GitHub-D97706?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jbsanderson92/GunkDong/issues/new)
 [![Donate via PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/donate/?business=KK8LANY5RT7ZC&no_recurring=0&item_name=to+support+more+3AM+projects&currency_code=USD)
 
+<!-- GUNKWORKS-V2411-HERO-START -->
+## Autonomous `2.19 MB` (`blkx_stage`) On-Dongle BLE 5.0 & USB-C Flash Staging + Three Dedicated SD-Free Vehicle Suites (`v2.4.11-pretest`)
+
+> [!IMPORTANT]
+> **Pre-Staged On-Dongle Anti-Brick Flashing (`2.19 MB` `blkx_stage`) & Zero-microSD Handheld Operation:**  
+> **`GunkDong` (`ESP32-C6`, custom 4 MB flash: `1.69 MB` `app0` + `2.19 MB` `blkx_stage` + `64 KB` `blkx_meta`)** now pre-stages the entire ECU calibration and RAM flash loader onto the dongle's internal NOR flash over **BLE 5.0** or **USB-C** and verifies full **IEEE CRC-32 + SHA-256** digests on-chip (`VBAT >= 10.70 V`, `RPM == 0`, pre-erase `$27` SecurityAccess) **before touching CAN**—completing ECU programming autonomously on vehicle `+12 V` OBD power even if wireless BLE or USB disconnects mid-flash.  
+>
+> To keep menus focused, isolate incompatible ECU memory maps, and keep each platform's compressed update pack compact (`~450 KB – 1.2 MB`), the PC & handheld ecosystem is now organized into **three dedicated vehicle suites** so the **16 MB `GunkDiag` ESP32-P4 handheld (`6.25 MB` `app0` + `6.25 MB` `app1` + `3.31 MB` internal `spiffs` vault) requires NO microSD card** for core diagnostics, `512 B` `93LC66A` EEPROM backups, flight-recorder logs, or module updates:
+> 1. **`DongleSuite93BLS.exe` — Saab 9-3NG (2003–2014) & Cadillac BLS Suite** *(Active Pre-Release Now — Shared Renesas M16C `03_CIM` & `512 B` `93LC66A` Architecture)*
+> 2. **`DongleSuite95OG93.exe` — Saab 9-5 (1998–2010) & OG 9-3 (1998–2003) Suite** *(Next Up — Dual Isolated K-Line Pins 7/8 + Trionic T7/T5, TWICE & DICE)*
+> 3. **`DongleSuiteOpel.exe` — Opel / Vauxhall Suite (Vectra C, Signum, Astra H, Zafira B, Corsa D)** *(Planned After 9-3 & 9-5 — `1 KB` `93LC76` / HC912 CIM, Corsa BCM & CarPass PIN — **Community Testers Wanted:** if you know Opel/Corsa internals or own an Opel and want to help test when Opel development starts, please reach out via GitHub Issues!)*
+<!-- GUNKWORKS-V2411-HERO-END -->
+
 **Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC. All Commercial Rights Reserved.**
 
 **GunkDong™ v2.4.6** is an OBD-powered ESP32-C6 diagnostic and hardware-timed ISO-TP interface supporting simultaneous `500 kbps` P-Bus (`TWAI0`) + `33.333 / 83.333 kbps` Single-Wire CAN I-Bus (`TWAI1` with `12 V` High-Voltage Wake-Up) + Two Isolated ISO 9141-2 / ISO 14230 (`KWP2000`) / `5-baud KW82` K-Line Transceivers (`U4` OBD Pin 7 + `U5` Saab Pin 8) + Official Capless `GPIO0` `220 kΩ / 15 kΩ` `VBAT` Sense, paired with **[`GunkDongleStudio™`](https://github.com/jbsanderson92/GunkDongleStudio)** on Windows and the **[`GunkDiag™` 3.5" Touchscreen Handheld](https://github.com/jbsanderson92/GunkDiag)**.
@@ -273,3 +286,13 @@ To eliminate the risk of a bumped USB-C cable or dropped Bluetooth LE packet int
 ## Upcoming Android & iOS Mobile Companion Integration
 
 Native **Android** and **iOS (`CoreBluetooth`)** BLE 5.0 mobile companion apps are in active development on top of the same portable C++ Virtual TIS / `GunkSPS` core and `GunkDong`'s `4 MB` `blkx_stage` autonomous wireless staging engine—bringing live gauges, DTC sweeps, `93LC66A` EEPROM backups, and cable-free anti-brick module updates directly to phones and tablets.
+
+---
+
+<!-- GUNKWORKS-V2411-PORTABLE-FOOTER-START -->
+## Portable USB Mode (`portable_data\`), Dual-App `FullFlash_0x0.bin` (`app0` + `app1`) & `GunkSPS`
+
+- **Zero-Registry Portable Mode & 1-Click `[ Make Portable (.zip) ]` Exporter (`DongleSuite93BLS.exe`):** Place a `portable_data\` folder next to `DongleSuite93BLS.exe` and `Gunk68K.exe` (or click **`[ Make Portable (.zip) ]`** in the suite header / run `DongleSuite93BLS.exe --make-portable <out.zip> [--clean-shareable]`) to keep `sps_cache\`, `tech2\gunk_tech2_work.bin` (+ `.cow` overlay), `vault\`, `backups\`, and `firmware\` self-contained on a USB drive instead of `%LOCALAPPDATA%\GunkSuite\`. You can export either a **Personal Full Portable USB** bundle or a **Clean Shareable Portable** `.zip` containing zero OEM ROMs or vault files.
+- **Out-of-the-Box Dual-App `GunkDiag_v2.4.11_FullFlash_0x0.bin` (`app0` + `app1` Merged):** Every `GunkDiag` full-flash image (`> 9.4 MB`) merges both **`0x10000` `GunkDiag.ino.bin` (`ota_0` diagnostic & `GunkSPS` suite)** and **`0x650000` `GunkArcade_GPL.ino.bin` (`ota_1` open-source Arcade partition)** with NVS-authoritative cross-partition boot handoff and automatic bootloader rollback cancellation, so Game Hub titles launch out of the box after a single `0x0` flash.
+- **`GunkSPS` (`Gunk Standalone Programming System`) & Trademark Non-Affiliation Notice:** **`GunkSPS`** stands for **Gunk Standalone Programming System**. *Independent clean-room aftermarket diagnostic and programming research project; not affiliated with, sponsored by, or endorsed by Saab AB, NEVS, Hedin Mobility Group, General Motors, Cadillac, Opel Automobile GmbH, Vauxhall, Vetronix, or Bosch. Saab, Cadillac, BLS, Opel, Vauxhall, Tech 2, TIS2000, GlobalTIS, and GMLAN are trademarks of their respective owners, referenced solely to describe vehicle and protocol compatibility.*
+<!-- GUNKWORKS-V2411-PORTABLE-FOOTER-END -->
