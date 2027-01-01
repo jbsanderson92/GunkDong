@@ -4,6 +4,9 @@
  */
 #include "gd_blkx_c6.h"
 #include "gunkdong_led.h"
+#include "gunkdong_stage_partition.h"
+#include "gunkdong_twai.h"
+#include "gunkdong_vehicle.h"
 
 #include <esp_rom_sys.h>
 #include <esp_system.h>
@@ -18,7 +21,7 @@
 namespace {
 
 static constexpr size_t   kHostCmdMaxLen   = 4132U;  // StrmDataHdr (8) + 4100 B PDU + margin
-static constexpr size_t   kHostCmdQueueLen = 6U;
+static constexpr size_t   kHostCmdQueueLen = 16U;    // >= 8-chunk BLE sliding window + control margin
 static constexpr size_t   kCanIsoQueueLen  = 48U;
 static constexpr size_t   kBurstMaxRecs    = 264U;   // 264 * 16 = 4,224 B (covers 80 & 148-frame bursts)
 static constexpr size_t   kBufSlotCount    = 2U;
@@ -114,9 +117,15 @@ static struct {
   GdBlkxJobState  state;
   uint8_t         jobId;
   uint8_t         kind;
-  uint16_t        totalLen;
-  uint16_t        stagedBytes;
+  bool            inStageFlash;
+  bool            benchOverrideOk;
+  uint16_t        minVbatMv;
+  uint32_t        totalLen32;
+  uint32_t        stagedBytes32;
+  uint32_t        totalUploadBytes32;
+  uint32_t        doneUploadBytes32;
   uint32_t        expectedCrc32;
+  uint8_t         expectedSha256[32];
   uint16_t        keyTimeoutMs;
   volatile bool   abortReq;
   GdBlkxJobRsp    lastRsp;
@@ -124,6 +133,45 @@ static struct {
   bool            keyReceived;
   uint8_t         img[GD_BLKX_JOB_MAX_BYTES];
 } s_job = {};
+
+static int64_t s_blkxLastRxDoneUs[2] = {0, 0};
+
+static void promoteActiveBusAndSwcan() {
+  uint16_t mv = (s_hal.vbatMv != nullptr) ? s_hal.vbatMv() : 0U;
+  if (mv == 0U || mv >= 8000U || s_job.benchOverrideOk) {
+    if (!gunkdong_twai_is_host_active()) {
+      gunkdong_twai_set_host_active(true);
+    }
+    if (gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
+      gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, false);
+    }
+  }
+}
+
+static void saveJobMetaV2(uint8_t bus, uint16_t txId, uint16_t rxId, bool committed) {
+  if (!s_job.inStageFlash) return;
+  GdBlkxStageMetaV2 meta = {};
+  meta.magic              = GD_BLKX_STAGE_META_MAGIC;
+  meta.version            = 0x0002U;
+  meta.job_id             = s_job.jobId;
+  meta.kind               = s_job.kind;
+  meta.state              = static_cast<uint8_t>(s_job.state);
+  meta.bus                = bus;
+  meta.committed          = committed ? 1U : 0U;
+  meta.last_nrc           = s_job.lastRsp.nrc;
+  meta.tx_id              = txId;
+  meta.rx_id              = rxId;
+  meta.total_len          = s_job.totalLen32;
+  meta.image_crc32        = s_job.expectedCrc32;
+  memcpy(meta.image_sha256, s_job.expectedSha256, 32U);
+  meta.progress_bytes     = s_job.lastRsp.progress_bytes32;
+  meta.total_upload_bytes = s_job.lastRsp.total_bytes32;
+  meta.last_step          = s_job.lastRsp.step;
+  meta.last_status        = s_job.lastRsp.status;
+  meta.meta_crc32         = gunkdong_crc32_ieee(reinterpret_cast<const uint8_t*>(&meta),
+                                                sizeof(meta) - sizeof(uint32_t));
+  (void)gdStageWriteMetaSector0(&meta, sizeof(meta));
+}
 
 static struct {
   GdBlkxStrmState   state;
@@ -324,7 +372,7 @@ static void isoUnbindRx() {
   portEXIT_CRITICAL(&s_mux);
 }
 
-static uint32_t parseStminUs(uint8_t stmin, uint8_t floorX100us) {
+static uint32_t parseStminUs(uint8_t stmin, uint8_t bus, uint8_t floorX100us) {
   uint32_t us = 0;
   if (stmin <= 0x7FU) {
     us = (uint32_t)stmin * 1000UL;
@@ -333,7 +381,9 @@ static uint32_t parseStminUs(uint8_t stmin, uint8_t floorX100us) {
   } else {
     us = 127000UL;
   }
+  const uint32_t minBusUs = (bus == 1U) ? 5000UL : 1500UL; // >= 1,200 us P-Bus, >= 5,000 us I-Bus
   uint32_t floorUs = (uint32_t)floorX100us * 100UL;
+  if (floorUs < minBusUs) floorUs = minBusUs;
   return (us < floorUs) ? floorUs : us;
 }
 
@@ -344,6 +394,18 @@ static void delayUsCooperative(uint32_t us) {
     us %= 1000UL;
   }
   if (us > 0) esp_rom_delay_us(us);
+}
+
+static void enforceBlkxP3Turnaround(uint8_t bus) {
+  if (bus > 1U || s_blkxLastRxDoneUs[bus] == 0) return;
+  const int64_t p3MinUs = (bus == 1U) ? 20000LL : 12000LL; // >= 12 ms P-Bus, >= 20 ms I-Bus
+  while (true) {
+    const int64_t dt = esp_timer_get_time() - s_blkxLastRxDoneUs[bus];
+    if (dt >= p3MinUs) break;
+    const int64_t rem = p3MinUs - dt;
+    if (rem >= 2000LL) vTaskDelay(pdMS_TO_TICKS((uint32_t)(rem / 1000LL)));
+    else if (rem > 0LL) esp_rom_delay_us((uint32_t)rem);
+  }
 }
 
 static GdBlkxStatus runIsotpTransaction(
@@ -369,6 +431,7 @@ static GdBlkxStatus runIsotpTransaction(
   uint16_t effP2     = (p2Ms == 0) ? 250U : p2Ms;
   uint32_t effP2Star = (p2StarMs < effP2) ? 5000UL : p2StarMs;
 
+  enforceBlkxP3Turnaround(bus);
   if (!noResp) isoBindRx(bus, rxId);
 
   uint8_t frame[8];
@@ -403,7 +466,7 @@ static GdBlkxStatus runIsotpTransaction(
     uint8_t  bsRem     = 0;
     bool     needFc    = true;
     uint8_t  fcBurstBs = 0;
-    uint32_t stminUs   = parseStminUs(0, stminFloorX100us);
+    uint32_t stminUs   = parseStminUs(0, bus, stminFloorX100us);
 
     while (sent < pduLen) {
       if (needFc) {
@@ -417,7 +480,7 @@ static GdBlkxStatus runIsotpTransaction(
               if (fs == 0U) {
                 fcBurstBs = rx.data[1];
                 bsRem     = fcBurstBs;
-                stminUs   = parseStminUs(rx.data[2], stminFloorX100us);
+                stminUs   = parseStminUs(rx.data[2], bus, stminFloorX100us);
                 gotCts    = true;
                 needFc    = false;
                 break;
@@ -560,6 +623,7 @@ static GdBlkxStatus runIsotpTransaction(
         continue;
       }
       isoUnbindRx();
+      if (bus <= 1U) s_blkxLastRxDoneUs[bus] = esp_timer_get_time();
       if (outRespLen)    *outRespLen    = rxTotal;
       if (outNrc)        *outNrc        = nrc;
       if (outPendingCnt) *outPendingCnt = pendingCnt;
@@ -567,6 +631,7 @@ static GdBlkxStatus runIsotpTransaction(
     }
 
     isoUnbindRx();
+    if (bus <= 1U) s_blkxLastRxDoneUs[bus] = esp_timer_get_time();
     if (outRespLen)    *outRespLen    = rxTotal;
     if (outPendingCnt) *outPendingCnt = pendingCnt;
 
@@ -578,32 +643,26 @@ static GdBlkxStatus runIsotpTransaction(
   }
 }
 
-static GdBlkxStatus validateStagedJob(const uint8_t* img, uint16_t totalLen) {
-  if (totalLen < sizeof(GdBlkxJobImgHdr)) return GD_BLKX_ERR_SCRIPT;
-  GdBlkxJobImgHdr hdr;
-  memcpy(&hdr, img, sizeof(hdr));
-  if (hdr.magic != GD_BLKX_JOB_MAGIC || hdr.bus > 1U) return GD_BLKX_ERR_SCRIPT;
-  uint32_t calcSize = (uint32_t)sizeof(GdBlkxJobImgHdr) + hdr.script_len + hdr.blob_len;
-  if (calcSize != totalLen) return GD_BLKX_ERR_SCRIPT;
+static GdBlkxStatus validateScriptBytes(const uint8_t* sc, uint32_t scriptLen, uint32_t blobLen,
+                                        uint32_t* outTotalUploadBytes) {
+  if (outTotalUploadBytes) *outTotalUploadBytes = 0U;
+  uint32_t pos    = 0U;
+  bool     pastCp = false;
+  bool     sawEnd = false;
 
-  const uint8_t* sc     = img + sizeof(GdBlkxJobImgHdr);
-  uint16_t       pos    = 0;
-  bool           pastCp = false;
-  bool           sawEnd = false;
-
-  while (pos < hdr.script_len) {
-    if (pos + 3U > hdr.script_len) return GD_BLKX_ERR_SCRIPT;
+  while (pos < scriptLen) {
+    if (pos + 3U > scriptLen) return GD_BLKX_ERR_SCRIPT;
     uint8_t  op   = sc[pos];
     uint16_t alen = rdU16LE(&sc[pos + 1]);
-    pos = (uint16_t)(pos + 3U);
-    if (pos + alen > hdr.script_len) return GD_BLKX_ERR_SCRIPT;
+    pos += 3U;
+    if (pos + alen > scriptLen) return GD_BLKX_ERR_SCRIPT;
     const uint8_t* a = &sc[pos];
 
     switch (op) {
       case GDJ_OP_END:
         if (alen != 0) return GD_BLKX_ERR_SCRIPT;
         sawEnd = true;
-        pos = hdr.script_len;
+        pos = scriptLen;
         continue;
       case GDJ_OP_ISOTP:
         if (alen < 9U) return GD_BLKX_ERR_SCRIPT;
@@ -629,9 +688,36 @@ static GdBlkxStatus validateStagedJob(const uint8_t* img, uint16_t totalLen) {
         uint16_t blobOff = rdU16LE(&a[7]);
         uint16_t ulen    = rdU16LE(&a[9]);
         if (chunk == 0 || chunk > 4088U) return GD_BLKX_ERR_SCRIPT;
-        if ((uint32_t)blobOff + ulen > hdr.blob_len) return GD_BLKX_ERR_SCRIPT;
+        if ((uint64_t)blobOff + ulen > blobLen) return GD_BLKX_ERR_SCRIPT;
+        if (outTotalUploadBytes) *outTotalUploadBytes += ulen;
         break;
       }
+      case GDJ_OP_UPLOAD32: {
+        if (alen != 22U) return GD_BLKX_ERR_SCRIPT;
+        uint16_t chunk   = rdU16LE(&a[1]);
+        uint32_t blobOff = rdU32LE(&a[7]);
+        uint32_t ulen    = rdU32LE(&a[11]);
+        if (chunk == 0 || chunk > 4088U || ulen == 0U) return GD_BLKX_ERR_SCRIPT;
+        if ((uint64_t)blobOff + ulen > blobLen) return GD_BLKX_ERR_SCRIPT;
+        if (outTotalUploadBytes) *outTotalUploadBytes += ulen;
+        break;
+      }
+      case GDJ_OP_UPLOAD32_NOADDR: {
+        if (alen != 18U) return GD_BLKX_ERR_SCRIPT;
+        uint16_t chunk   = rdU16LE(&a[1]);
+        uint32_t blobOff = rdU32LE(&a[3]);
+        uint32_t ulen    = rdU32LE(&a[7]);
+        if (chunk == 0 || chunk > 4092U || ulen == 0U) return GD_BLKX_ERR_SCRIPT;
+        if ((uint64_t)blobOff + ulen > blobLen) return GD_BLKX_ERR_SCRIPT;
+        if (outTotalUploadBytes) *outTotalUploadBytes += ulen;
+        break;
+      }
+      case GDJ_OP_VERIFY_A2:
+        if (alen != 6U) return GD_BLKX_ERR_SCRIPT;
+        break;
+      case GDJ_OP_HVWU:
+        if (alen != 4U) return GD_BLKX_ERR_SCRIPT;
+        break;
       case GDJ_OP_COMMIT_POINT:
         if (alen != 0) return GD_BLKX_ERR_SCRIPT;
         pastCp = true;
@@ -645,45 +731,157 @@ static GdBlkxStatus validateStagedJob(const uint8_t* img, uint16_t totalLen) {
       default:
         return GD_BLKX_ERR_SCRIPT;
     }
-    pos = (uint16_t)(pos + alen);
+    pos += alen;
   }
   return sawEnd ? GD_BLKX_OK : GD_BLKX_ERR_SCRIPT;
 }
 
-static void runJobRestoreSequence(const GdBlkxJobImgHdr& hdr, uint16_t settleMs) {
+static GdBlkxStatus validateStagedJob(const uint8_t* img, uint16_t totalLen, uint32_t* outTotalUploadBytes = nullptr) {
+  if (totalLen < sizeof(GdBlkxJobImgHdr)) return GD_BLKX_ERR_SCRIPT;
+  GdBlkxJobImgHdr hdr;
+  memcpy(&hdr, img, sizeof(hdr));
+  if (hdr.magic != GD_BLKX_JOB_MAGIC || hdr.bus > 1U) return GD_BLKX_ERR_SCRIPT;
+  uint32_t calcSize = (uint32_t)sizeof(GdBlkxJobImgHdr) + hdr.script_len + hdr.blob_len;
+  if (calcSize != totalLen) return GD_BLKX_ERR_SCRIPT;
+  return validateScriptBytes(img + sizeof(GdBlkxJobImgHdr), hdr.script_len, hdr.blob_len, outTotalUploadBytes);
+}
+
+static GdBlkxStatus validateStagedJobV2(uint32_t totalLen, GdBlkxJobImgHdrV2* outHdr, uint32_t* outTotalUploadBytes) {
+  if (totalLen < sizeof(GdBlkxJobImgHdrV2) || totalLen > GD_BLKX_STAGE_MAX_BYTES) return GD_BLKX_ERR_SCRIPT;
+  GdBlkxJobImgHdrV2 hdr = {};
+  if (!gdStageReadChunk(0U, &hdr, sizeof(hdr))) return GD_BLKX_ERR_NO_MEM;
+  if (hdr.magic != GD_BLKX_JOB_MAGIC_V2 || hdr.bus > 1U || hdr.script_len == 0U || hdr.script_len > 16384UL) {
+    return GD_BLKX_ERR_SCRIPT;
+  }
+  const uint64_t calcSize = (uint64_t)sizeof(GdBlkxJobImgHdrV2) + hdr.script_len + hdr.blob_len;
+  if (calcSize != totalLen) return GD_BLKX_ERR_SCRIPT;
+  uint8_t* scBuf = static_cast<uint8_t*>(malloc(hdr.script_len));
+  if (!scBuf) return GD_BLKX_ERR_NO_MEM;
+  if (!gdStageReadChunk(sizeof(GdBlkxJobImgHdrV2), scBuf, hdr.script_len)) {
+    free(scBuf);
+    return GD_BLKX_ERR_NO_MEM;
+  }
+  const GdBlkxStatus st = validateScriptBytes(scBuf, hdr.script_len, hdr.blob_len, outTotalUploadBytes);
+  free(scBuf);
+  if (st == GD_BLKX_OK && outHdr) *outHdr = hdr;
+  return st;
+}
+
+static void runJobRestoreSequenceCommon(uint8_t bus, uint16_t txId, uint16_t rxId, uint16_t funcId,
+                                        uint8_t padByte, uint16_t settleMs) {
   if (settleMs > 0) vTaskDelay(pdMS_TO_TICKS(settleMs));
   uint8_t frame[8];
   for (int i = 0; i < 3; ++i) {
-    memset(frame, hdr.pad_byte, 8);
+    memset(frame, padByte, 8);
     frame[0] = 0xFEU;
     frame[1] = 0x01U;
     frame[2] = 0x20U;
-    canSendRetry(hdr.bus, hdr.func_id, frame, 8);
-    vTaskDelay(pdMS_TO_TICKS(25));
+    canSendRetry(bus, funcId, frame, 8);
+    vTaskDelay(pdMS_TO_TICKS(60));
   }
   uint8_t  pdu20 = 0x20U;
   uint16_t rlen  = 0;
-  runIsotpTransaction(hdr.bus, 0, hdr.tx_id, hdr.rx_id, hdr.func_id,
-                      150U, 300UL, hdr.pad_byte, 0, &pdu20, 1, 0x60U,
+  runIsotpTransaction(bus, 0, txId, rxId, funcId,
+                      150U, 300UL, padByte, 0, &pdu20, 1, 0x60U,
                       s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, nullptr, nullptr);
 }
 
+static void runJobRestoreSequence(const GdBlkxJobImgHdr& hdr, uint16_t settleMs) {
+  runJobRestoreSequenceCommon(hdr.bus, hdr.tx_id, hdr.rx_id, hdr.func_id, hdr.pad_byte, settleMs);
+}
+
 static void executeStagedJob() {
-  GdBlkxJobImgHdr hdr;
-  memcpy(&hdr, s_job.img, sizeof(hdr));
-  const uint8_t* sc   = s_job.img + sizeof(GdBlkxJobImgHdr);
-  const uint8_t* blob = sc + hdr.script_len;
+  const bool isV2 = s_job.inStageFlash;
+  GdBlkxJobImgHdr   hdr   = {};
+  GdBlkxJobImgHdrV2 hdrV2 = {};
+  uint8_t*          scHeap = nullptr;
+  const uint8_t*    sc     = nullptr;
+  const uint8_t*    blob   = nullptr;
+  uint32_t          scriptLen = 0U;
+  uint32_t          blobBaseOff = 0U;
+
+  if (isV2) {
+    if (!gdStageReadChunk(0U, &hdrV2, sizeof(hdrV2)) || hdrV2.magic != GD_BLKX_JOB_MAGIC_V2 ||
+        hdrV2.script_len == 0U || hdrV2.script_len > 16384UL) {
+      xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+      s_job.state          = GD_BLKX_JS_FAILED;
+      s_job.lastRsp.state  = GD_BLKX_JS_FAILED;
+      s_job.lastRsp.status = GD_BLKX_ERR_SCRIPT;
+      strncpy(s_job.lastRsp.msg, "stage_hdr_err", sizeof(s_job.lastRsp.msg) - 1);
+      GdBlkxJobRsp evt = s_job.lastRsp;
+      xSemaphoreGive(s_stateMtx);
+      hostSendSafe(GD_EVT_BLKX_JOB_DONE, 0, &evt, sizeof(evt));
+      return;
+    }
+    // Live pre-flight VBAT >= 10,700 mV & RPM == 0 check BEFORE touching CAN!
+    GunkDongTelemetryRsp vTelem = {};
+    gunkdong_vehicle_fill_telemetry(vTelem);
+    uint16_t adcMv = readVbatMv(nullptr);
+    uint16_t effVbat = (adcMv > 0U) ? adcMv : vTelem.vbat_mv;
+    const bool benchOk = (s_job.benchOverrideOk || ((hdrV2.flags & GDJ_HF_BENCH_OVERRIDE) != 0U)) &&
+                         (vTelem.rpm == 0U) && (vTelem.speed_kph10 == 0U);
+    const uint16_t reqMv = (hdrV2.min_vbat_mv != 0U) ? hdrV2.min_vbat_mv
+                         : ((s_job.minVbatMv != 0U) ? s_job.minVbatMv : 10700U);
+    if (vTelem.rpm > 0U || vTelem.speed_kph10 > 0U || (!benchOk && effVbat < reqMv)) {
+      const GdBlkxStatus fst = (vTelem.rpm > 0U || vTelem.speed_kph10 > 0U) ? GD_BLKX_ERR_STATE : GD_BLKX_ERR_NO_VBAT;
+      xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+      s_job.state          = GD_BLKX_JS_FAILED;
+      s_job.lastRsp.state  = GD_BLKX_JS_FAILED;
+      s_job.lastRsp.status = fst;
+      strncpy(s_job.lastRsp.msg, (fst == GD_BLKX_ERR_STATE) ? "rpm_nonzero" : "vbat_lt_10v7",
+              sizeof(s_job.lastRsp.msg) - 1);
+      saveJobMetaV2(hdrV2.bus, hdrV2.tx_id, hdrV2.rx_id, false);
+      GdBlkxJobRsp evt = s_job.lastRsp;
+      xSemaphoreGive(s_stateMtx);
+      hostSendSafe(GD_EVT_BLKX_JOB_DONE, 0, &evt, sizeof(evt));
+      return;
+    }
+
+    scHeap = static_cast<uint8_t*>(malloc(hdrV2.script_len));
+    if (!scHeap || !gdStageReadChunk(sizeof(GdBlkxJobImgHdrV2), scHeap, hdrV2.script_len)) {
+      if (scHeap) free(scHeap);
+      xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+      s_job.state          = GD_BLKX_JS_FAILED;
+      s_job.lastRsp.state  = GD_BLKX_JS_FAILED;
+      s_job.lastRsp.status = GD_BLKX_ERR_NO_MEM;
+      strncpy(s_job.lastRsp.msg, "script_oom", sizeof(s_job.lastRsp.msg) - 1);
+      GdBlkxJobRsp evt = s_job.lastRsp;
+      xSemaphoreGive(s_stateMtx);
+      hostSendSafe(GD_EVT_BLKX_JOB_DONE, 0, &evt, sizeof(evt));
+      return;
+    }
+    hdr.magic           = GD_BLKX_JOB_MAGIC;
+    hdr.bus             = hdrV2.bus;
+    hdr.flags           = hdrV2.flags;
+    hdr.tx_id           = hdrV2.tx_id;
+    hdr.rx_id           = hdrV2.rx_id;
+    hdr.func_id         = hdrV2.func_id;
+    hdr.tp_interval_ms  = hdrV2.tp_interval_ms;
+    hdr.abort_settle_ms = hdrV2.abort_settle_ms;
+    hdr.pad_byte        = hdrV2.pad_byte;
+    sc                  = scHeap;
+    scriptLen           = hdrV2.script_len;
+    blobBaseOff         = (uint32_t)sizeof(GdBlkxJobImgHdrV2) + hdrV2.script_len;
+  } else {
+    memcpy(&hdr, s_job.img, sizeof(hdr));
+    sc        = s_job.img + sizeof(GdBlkxJobImgHdr);
+    scriptLen = hdr.script_len;
+    blob      = sc + hdr.script_len;
+  }
+
+  promoteActiveBusAndSwcan();
 
   portENTER_CRITICAL(&s_mux);
   s_ownedBusMask |= (uint8_t)(1U << hdr.bus);
   portEXIT_CRITICAL(&s_mux);
 
-  const uint32_t startMs   = nowMs();
-  bool           tpOn      = false;
-  uint32_t       lastTpMs  = startMs;
-  bool           committed = false;
-  uint8_t        stepIdx   = 0;
-  uint16_t       pos       = 0;
+  const uint32_t startMs    = nowMs();
+  bool           tpOn       = false;
+  uint32_t       lastTpMs   = startMs;
+  bool           committed  = false;
+  bool           sentAnyCan = false;
+  uint8_t        stepIdx    = 0;
+  uint32_t       pos        = 0;
 
   auto serviceJobTp = [&]() {
     if (!tpOn || hdr.tp_interval_ms == 0) return;
@@ -699,7 +897,7 @@ static void executeStagedJob() {
   };
 
   auto failJob = [&](GdBlkxStatus st, uint8_t failOp, uint8_t nrc, const char* msg) {
-    if ((hdr.flags & GDJ_HF_RESTORE_ON_FAIL) != 0) {
+    if (sentAnyCan && (hdr.flags & GDJ_HF_RESTORE_ON_FAIL) != 0) {
       runJobRestoreSequence(hdr, hdr.abort_settle_ms);
     }
     xSemaphoreTake(s_stateMtx, portMAX_DELAY);
@@ -711,15 +909,16 @@ static void executeStagedJob() {
     s_job.lastRsp.fail_op    = failOp;
     s_job.lastRsp.elapsed_ms = nowMs() - startMs;
     strncpy(s_job.lastRsp.msg, msg ? msg : "job_failed", sizeof(s_job.lastRsp.msg) - 1);
+    saveJobMetaV2(hdr.bus, hdr.tx_id, hdr.rx_id, committed);
     GdBlkxJobRsp evt = s_job.lastRsp;
     xSemaphoreGive(s_stateMtx);
     hostSendSafe(GD_EVT_BLKX_JOB_DONE, 0, &evt, sizeof(evt));
   };
 
-  while (pos < hdr.script_len) {
+  while (pos < scriptLen) {
     bool vbatOk = true;
     readVbatMv(&vbatOk);
-    if (!vbatOk) {
+    if (!vbatOk && !s_job.benchOverrideOk) {
       failJob(GD_BLKX_ERR_NO_VBAT, sc[pos], 0, "vbat_lost");
       goto cleanup;
     }
@@ -733,7 +932,7 @@ static void executeStagedJob() {
     uint8_t        op   = sc[pos];
     uint16_t       alen = rdU16LE(&sc[pos + 1]);
     const uint8_t* a    = &sc[pos + 3];
-    pos = (uint16_t)(pos + 3U + alen);
+    pos += (uint32_t)(3U + alen);
 
     xSemaphoreTake(s_stateMtx, portMAX_DELAY);
     s_job.lastRsp.step       = stepIdx;
@@ -746,7 +945,14 @@ static void executeStagedJob() {
       committed = true;
       xSemaphoreTake(s_stateMtx, portMAX_DELAY);
       s_job.lastRsp.flags |= 0x01U;
+      saveJobMetaV2(hdr.bus, hdr.tx_id, hdr.rx_id, true);
       xSemaphoreGive(s_stateMtx);
+    } else if (op == GDJ_OP_HVWU) {
+      sentAnyCan = true;
+      const uint16_t pulseMs  = rdU16LE(&a[0]);
+      const uint16_t settleMs = rdU16LE(&a[2]);
+      (void)gunkdong_swcan_hvwu_pulse(0x100U, pulseMs ? pulseMs : 5U, settleMs ? settleMs : 150U);
+      lastTpMs = nowMs();
     } else if (op == GDJ_OP_TP) {
       tpOn     = (a[0] != 0);
       lastTpMs = nowMs();
@@ -758,6 +964,7 @@ static void executeStagedJob() {
         vTaskDelay(pdMS_TO_TICKS(5));
       }
     } else if (op == GDJ_OP_FUNC_SF) {
+      sentAnyCan = true;
       uint8_t frame[8];
       memset(frame, hdr.pad_byte, 8);
       frame[0] = 0xFEU;
@@ -769,6 +976,7 @@ static void executeStagedJob() {
       }
       lastTpMs = nowMs();
     } else if (op == GDJ_OP_ISOTP) {
+      sentAnyCan = true;
       uint8_t        iflags = a[0];
       uint8_t        expSid = a[1];
       uint16_t       p2     = rdU16LE(&a[2]);
@@ -789,7 +997,7 @@ static void executeStagedJob() {
           s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
       lastTpMs = nowMs();
 
-      if (st != GD_BLKX_OK && (iflags & GDJ_IF_FUNC_FALLBACK) && plen <= 6U) {
+      if (st != GD_BLKX_OK && (iflags & GDJ_IF_FUNC_FALLBACK) && plen <= 6U && pdu[0] != 0xA5U) {
         st = runIsotpTransaction(
             hdr.bus, (uint8_t)(rqf | GD_BLKX_RQF_FUNCTIONAL), hdr.tx_id, hdr.rx_id, hdr.func_id,
             p2, p2s, hdr.pad_byte, 0, pdu, plen, expSid,
@@ -809,18 +1017,46 @@ static void executeStagedJob() {
         }
       }
     } else if (op == GDJ_OP_SEC27) {
+      sentAnyCan = true;
       uint8_t  level  = a[0];
       uint16_t algo   = rdU16LE(&a[1]);
       uint8_t  sflags = a[3];
 
-      uint8_t  reqSeed[2] = { 0x27U, level };
-      uint16_t rlen       = 0;
-      uint8_t  nrc        = 0;
-      GdBlkxStatus st = runIsotpTransaction(
-          hdr.bus, 0, hdr.tx_id, hdr.rx_id, hdr.func_id,
-          500U, 5000UL, hdr.pad_byte, 0, reqSeed, 2, 0x67U,
-          s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
-      lastTpMs = nowMs();
+      uint8_t      reqSeed[2] = { 0x27U, level };
+      uint16_t     rlen       = 0;
+      uint8_t      nrc        = 0;
+      GdBlkxStatus st         = GD_BLKX_ERR_TIMEOUT;
+
+      for (uint8_t r37 = 0U; r37 < 4U; ++r37) {
+        rlen = 0U;
+        nrc  = 0U;
+        st = runIsotpTransaction(
+            hdr.bus, 0, hdr.tx_id, hdr.rx_id, hdr.func_id,
+            700U, 5000UL, hdr.pad_byte, 0, reqSeed, 2, 0x67U,
+            s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
+        lastTpMs = nowMs();
+        if (st == GD_BLKX_OK) break;
+        if (st == GD_BLKX_ERR_NRC && (nrc == 0x37U || nrc == 0x21U) && r37 < 3U) {
+          // Hold keepalive for 10.5 s on NRC 0x37 (requiredTimeDelayNotExpired), matching flasher_engine.cpp:1123
+          const uint32_t holdMs = (nrc == 0x37U) ? 10500UL : 1200UL;
+          const uint32_t dl     = nowMs() + holdMs;
+          xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+          s_job.lastRsp.nrc = nrc;
+          strncpy(s_job.lastRsp.msg, (nrc == 0x37U) ? "sec_delay_0x37_10s5" : "sec_busy_0x21",
+                  sizeof(s_job.lastRsp.msg) - 1);
+          xSemaphoreGive(s_stateMtx);
+          while (nowMs() < dl) {
+            if (s_job.abortReq) {
+              failJob(GD_BLKX_ERR_ABORTED, op, nrc, "aborted_37");
+              goto cleanup;
+            }
+            serviceJobTp();
+            vTaskDelay(pdMS_TO_TICKS(25));
+          }
+          continue;
+        }
+        break;
+      }
 
       if (st != GD_BLKX_OK || rlen < 3U || s_isotpRxBuf[1] != level) {
         if (st == GD_BLKX_OK) st = GD_BLKX_ERR_PROTOCOL;
@@ -850,6 +1086,7 @@ static void executeStagedJob() {
         s_job.keyReceived   = false;
         s_job.state         = GD_BLKX_JS_WAIT_KEY;
         s_job.lastRsp.state = GD_BLKX_JS_WAIT_KEY;
+        strncpy(s_job.lastRsp.msg, "wait_key", sizeof(s_job.lastRsp.msg) - 1);
         xSemaphoreGive(s_stateMtx);
 
         GdBlkxJobSeedEvt seedEvt = {};
@@ -860,20 +1097,25 @@ static void executeStagedJob() {
         seedEvt.algo     = algo;
         memcpy(seedEvt.seed, &s_isotpRxBuf[2], seedLen);
         hostSendSafe(GD_EVT_BLKX_JOB_SEED, 0, &seedEvt, sizeof(seedEvt));
+        uint32_t lastSeedEmitMs = nowMs();
 
-        uint16_t waitBudget = (s_job.keyTimeoutMs == 0) ? 4000U : s_job.keyTimeoutMs;
-        uint32_t keyDl      = nowMs() + waitBudget;
+        uint16_t waitBudget = (s_job.keyTimeoutMs == 0) ? 8000U : s_job.keyTimeoutMs;
+        uint32_t keyDl      = lastSeedEmitMs + waitBudget;
         bool     gotKey     = false;
         while (nowMs() < keyDl) {
           if (s_job.abortReq) {
             failJob(GD_BLKX_ERR_ABORTED, op, 0, "aborted_key");
             goto cleanup;
           }
-          if (xSemaphoreTake(s_keySem, pdMS_TO_TICKS(20)) == pdTRUE) {
+          if (xSemaphoreTake(s_keySem, pdMS_TO_TICKS(25)) == pdTRUE) {
             gotKey = true;
             break;
           }
           serviceJobTp();
+          if ((nowMs() - lastSeedEmitMs) >= 900UL) {
+            lastSeedEmitMs = nowMs();
+            hostSendSafe(GD_EVT_BLKX_JOB_SEED, 0, &seedEvt, sizeof(seedEvt));
+          }
         }
 
         GdBlkxJobKeyReq kr = {};
@@ -884,7 +1126,12 @@ static void executeStagedJob() {
         s_job.lastRsp.state = GD_BLKX_JS_RUNNING;
         xSemaphoreGive(s_stateMtx);
 
-        if (!gotKey || kr.status != 0 || kr.key_len == 0 || kr.key_len > 6U) {
+        bool keyAllZero = true;
+        for (uint8_t ki = 0U; ki < kr.key_len && ki < 6U; ++ki) {
+          if (kr.key[ki] != 0U) { keyAllZero = false; break; }
+        }
+        // NEVER transmit $27 02 00 00 on a non-zero seed!
+        if (!gotKey || kr.status != 0 || kr.key_len == 0 || kr.key_len > 6U || keyAllZero) {
           failJob(GD_BLKX_ERR_NO_KEY, op, 0, "sec27_no_key");
           goto cleanup;
         }
@@ -896,7 +1143,7 @@ static void executeStagedJob() {
 
         st = runIsotpTransaction(
             hdr.bus, 0, hdr.tx_id, hdr.rx_id, hdr.func_id,
-            500U, 5000UL, hdr.pad_byte, 0, keyPdu, (uint16_t)(2U + kr.key_len), 0x67U,
+            700U, 5000UL, hdr.pad_byte, 0, keyPdu, (uint16_t)(2U + kr.key_len), 0x67U,
             s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
         lastTpMs = nowMs();
 
@@ -914,20 +1161,16 @@ static void executeStagedJob() {
         }
       }
     } else if (op == GDJ_OP_A5_PROG) {
+      sentAnyCan = true;
       uint16_t settleMs = rdU16LE(&a[0]);
       uint8_t  a501[2]  = { 0xA5U, 0x01U };
       uint16_t rlen     = 0;
       uint8_t  nrc      = 0;
+      // Physical $A5 01 -> 0xE5 -> physical [02 A5 03 00...] (NEVER broadcast $A5 03 on 0x101!)
       GdBlkxStatus st = runIsotpTransaction(
           hdr.bus, 0, hdr.tx_id, hdr.rx_id, hdr.func_id,
-          500U, 5000UL, hdr.pad_byte, 0, a501, 2, 0xE5U,
+          900U, 5000UL, hdr.pad_byte, 0, a501, 2, 0xE5U,
           s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
-      if (st != GD_BLKX_OK) {
-        st = runIsotpTransaction(
-            hdr.bus, GD_BLKX_RQF_FUNCTIONAL, hdr.tx_id, hdr.rx_id, hdr.func_id,
-            500U, 5000UL, hdr.pad_byte, 0, a501, 2, 0xE5U,
-            s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
-      }
       if (st != GD_BLKX_OK) {
         failJob(st, op, nrc, "a5_01_fail");
         goto cleanup;
@@ -944,6 +1187,7 @@ static void executeStagedJob() {
       if (settleMs > 0) vTaskDelay(pdMS_TO_TICKS(settleMs));
       lastTpMs = nowMs();
     } else if (op == GDJ_OP_UPLOAD) {
+      sentAnyCan = true;
       uint8_t  sub     = a[0];
       uint16_t chunk   = rdU16LE(&a[1]);
       uint32_t addr    = rdU32LE(&a[3]);
@@ -968,7 +1212,16 @@ static void executeStagedJob() {
         txPdu[3] = (uint8_t)((cAddr >> 16) & 0xFFU);
         txPdu[4] = (uint8_t)((cAddr >> 8) & 0xFFU);
         txPdu[5] = (uint8_t)(cAddr & 0xFFU);
-        if (clen > 0) memcpy(&txPdu[6], &blob[blobOff + done], clen);
+        if (clen > 0) {
+          if (isV2) {
+            if (!gdStageReadChunk(blobBaseOff + blobOff + done, &txPdu[6], clen)) {
+              failJob(GD_BLKX_ERR_NO_MEM, op, 0, "stage_rd_err");
+              goto cleanup;
+            }
+          } else {
+            memcpy(&txPdu[6], &blob[blobOff + done], clen);
+          }
+        }
 
         uint16_t rlen = 0;
         uint8_t  nrc  = 0;
@@ -983,7 +1236,104 @@ static void executeStagedJob() {
           goto cleanup;
         }
         done = (uint16_t)(done + clen);
+        xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+        s_job.doneUploadBytes32 += clen;
+        s_job.lastRsp.progress_bytes32 = s_job.doneUploadBytes32;
+        xSemaphoreGive(s_stateMtx);
       } while (done < ulen);
+    } else if (op == GDJ_OP_UPLOAD32 || op == GDJ_OP_UPLOAD32_NOADDR) {
+      sentAnyCan = true;
+      const bool withAddr = (op == GDJ_OP_UPLOAD32);
+      uint8_t  sub     = a[0];
+      uint16_t chunk   = rdU16LE(&a[1]);
+      uint32_t addr    = withAddr ? rdU32LE(&a[3]) : 0U;
+      uint32_t blobOff = withAddr ? rdU32LE(&a[7]) : rdU32LE(&a[3]);
+      uint32_t ulen    = withAddr ? rdU32LE(&a[11]) : rdU32LE(&a[7]);
+      uint8_t  expSid  = withAddr ? a[15] : a[11];
+      uint16_t p2      = withAddr ? rdU16LE(&a[16]) : rdU16LE(&a[12]);
+      uint32_t p2s     = withAddr ? rdU32LE(&a[18]) : rdU32LE(&a[14]);
+
+      uint32_t done   = 0U;
+      uint32_t blkCnt = 0U;
+      while (done < ulen) {
+        uint16_t clen   = ((ulen - done) > chunk) ? chunk : (uint16_t)(ulen - done);
+        bool     isLast = (done + clen >= ulen);
+        uint8_t  cSub   = isLast ? sub : (uint8_t)(sub & 0x7FU);
+        uint8_t* txPdu  = s_execIsoJob.pdu;
+        uint16_t hdrBytes = withAddr ? 6U : 2U;
+        txPdu[0] = 0x36U;
+        txPdu[1] = cSub;
+        if (withAddr) {
+          uint32_t cAddr = addr + done;
+          txPdu[2] = (uint8_t)((cAddr >> 24) & 0xFFU);
+          txPdu[3] = (uint8_t)((cAddr >> 16) & 0xFFU);
+          txPdu[4] = (uint8_t)((cAddr >> 8)  & 0xFFU);
+          txPdu[5] = (uint8_t)(cAddr & 0xFFU);
+        }
+        if (isV2) {
+          if (!gdStageReadChunk(blobBaseOff + blobOff + done, &txPdu[hdrBytes], clen)) {
+            failJob(GD_BLKX_ERR_NO_MEM, op, 0, "stage_rd32");
+            goto cleanup;
+          }
+        } else if (blob != nullptr) {
+          memcpy(&txPdu[hdrBytes], &blob[blobOff + done], clen);
+        } else {
+          failJob(GD_BLKX_ERR_STATE, op, 0, "no_blob32");
+          goto cleanup;
+        }
+
+        uint16_t rlen = 0;
+        uint8_t  nrc  = 0;
+        GdBlkxStatus st = GD_BLKX_ERR_TIMEOUT;
+        for (uint8_t attempt = 0U; attempt < 2U; ++attempt) {
+          rlen = 0U;
+          nrc  = 0U;
+          st = runIsotpTransaction(
+              hdr.bus, (expSid == 0) ? GD_BLKX_RQF_ANY_SID : 0,
+              hdr.tx_id, hdr.rx_id, hdr.func_id,
+              p2, p2s, hdr.pad_byte, 0, txPdu, (uint16_t)(hdrBytes + clen), expSid,
+              s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
+          lastTpMs = nowMs();
+          if (st == GD_BLKX_OK || st == GD_BLKX_ERR_NRC) break;
+          vTaskDelay(pdMS_TO_TICKS(65));
+        }
+        if (st != GD_BLKX_OK) {
+          failJob(st, op, nrc, "upload32_36");
+          goto cleanup;
+        }
+        done += clen;
+        blkCnt++;
+        xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+        s_job.doneUploadBytes32 += clen;
+        s_job.lastRsp.progress_bytes32 = s_job.doneUploadBytes32;
+        s_job.lastRsp.elapsed_ms       = nowMs() - startMs;
+        snprintf(s_job.lastRsp.msg, sizeof(s_job.lastRsp.msg), "flashing_%lu%%",
+                 (unsigned long)((s_job.lastRsp.total_bytes32 > 0U)
+                                     ? ((uint64_t)s_job.doneUploadBytes32 * 100ULL) / s_job.lastRsp.total_bytes32
+                                     : 100ULL));
+        if ((blkCnt & 63U) == 0U || isLast) {
+          saveJobMetaV2(hdr.bus, hdr.tx_id, hdr.rx_id, committed);
+        }
+        xSemaphoreGive(s_stateMtx);
+      }
+    } else if (op == GDJ_OP_VERIFY_A2) {
+      sentAnyCan = true;
+      uint16_t p2  = rdU16LE(&a[0]);
+      uint32_t p2s = rdU32LE(&a[2]);
+      uint8_t  reqA2 = 0xA2U;
+      uint16_t rlen  = 0U;
+      uint8_t  nrc   = 0U;
+      GdBlkxStatus st = runIsotpTransaction(
+          hdr.bus, 0, hdr.tx_id, hdr.rx_id, hdr.func_id,
+          p2 ? p2 : 1200U, p2s ? p2s : 5000UL, hdr.pad_byte, 0,
+          &reqA2, 1U, 0xE2U,
+          s_isotpRxBuf, sizeof(s_isotpRxBuf), &rlen, &nrc, nullptr);
+      lastTpMs = nowMs();
+      if (st != GD_BLKX_OK || rlen < 2U || s_isotpRxBuf[0] != 0xE2U || s_isotpRxBuf[1] != 0x00U) {
+        failJob((st == GD_BLKX_OK) ? GD_BLKX_ERR_PROTOCOL : st, op,
+                (rlen >= 2U) ? s_isotpRxBuf[1] : nrc, "stage_c_a2_fail");
+        goto cleanup;
+      }
     } else if (op == GDJ_OP_RESTORE) {
       tpOn = false;
       runJobRestoreSequence(hdr, rdU16LE(&a[0]));
@@ -1015,12 +1365,14 @@ static void executeStagedJob() {
     s_job.lastRsp.step       = stepIdx;
     s_job.lastRsp.elapsed_ms = nowMs() - startMs;
     strncpy(s_job.lastRsp.msg, "ok", sizeof(s_job.lastRsp.msg) - 1);
+    saveJobMetaV2(hdr.bus, hdr.tx_id, hdr.rx_id, committed);
     GdBlkxJobRsp doneEvt = s_job.lastRsp;
     xSemaphoreGive(s_stateMtx);
     hostSendSafe(GD_EVT_BLKX_JOB_DONE, 0, &doneEvt, sizeof(doneEvt));
   }
 
 cleanup:
+  if (scHeap) free(scHeap);
   portENTER_CRITICAL(&s_mux);
   s_burstArmed   = false;
   s_ownedBusMask &= (uint8_t)~(1U << hdr.bus);
@@ -1159,6 +1511,7 @@ static void stepStreamEngine() {
         fillStrmRspLocked(ackEvt, GD_BLKX_OK);
         emitAck = true;
       } else {
+        promoteActiveBusAndSwcan();
         strmClearQueueLocked();
         s_strm.state           = GD_BLKX_SS_FAULT;
         s_strm.failedSeq       = blkSeq;
@@ -1225,6 +1578,7 @@ static void blkxExecTask(void*) {
     ExecReqType reqType = s_execPending;
     if (reqType == EXEC_ISOTP_REQ) {
       const ExecIsotpJob& jb = s_execIsoJob;
+      promoteActiveBusAndSwcan();
       portENTER_CRITICAL(&s_mux);
       s_ownedBusMask |= (uint8_t)(1U << jb.req.bus);
       portEXIT_CRITICAL(&s_mux);
@@ -1298,14 +1652,15 @@ static void handleHostCommand(const HostFrameMsg& m) {
         s_linkType = req.link;
         s_linkMtu  = req.link_mtu;
       }
+      const bool hasStage = gdStageInitPartitions() && (gdStageCapacityBytes() >= GD_BLKX_STAGE_MAX_BYTES);
       GdBlkxHelloRsp rsp = {};
       rsp.ver            = GD_BLKX_VERSION;
-      rsp.features       = GD_BLKX_FEAT_ALL;
+      rsp.features       = hasStage ? GD_BLKX_FEAT_ALL_V2 : GD_BLKX_FEAT_ALL;
       if (s_linkType == 1U && s_linkMtu >= 64U) {
         uint16_t fit = (uint16_t)((s_linkMtu - 28U) & ~3U);
         rsp.max_chunk = (fit > 480U) ? 480U : fit;
       } else {
-        rsp.max_chunk = 512U;
+        rsp.max_chunk = 1024U;
       }
       rsp.buf_pool_bytes  = s_arenaBytes;
       rsp.job_max_bytes   = GD_BLKX_JOB_MAX_BYTES;
@@ -1316,6 +1671,7 @@ static void handleHostCommand(const HostFrameMsg& m) {
       rsp.vbat_present    = vbatOk ? 1U : 0U;
       rsp.hold_tp_ms      = GD_BLKX_HOLD_TP_MS;
       rsp.host_silence_ms = GD_BLKX_HOST_SILENCE_MS;
+      rsp.stage_max_bytes = hasStage ? GD_BLKX_STAGE_MAX_BYTES : 0UL;
       hostSendSafe(GD_RSP_BLKX_HELLO, m.seq, &rsp, sizeof(rsp));
       break;
     }
@@ -1430,6 +1786,59 @@ static void handleHostCommand(const HostFrameMsg& m) {
 
     case GD_CMD_BLKX_JOB_BEGIN: {
       GdBlkxJobRsp rsp = {};
+      if (len >= sizeof(GdBlkxJobBeginV2Req)) {
+        GdBlkxJobBeginV2Req req = {};
+        memcpy(&req, p, sizeof(req));
+        xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+        const bool busy = (s_job.state == GD_BLKX_JS_RUNNING || s_job.state == GD_BLKX_JS_WAIT_KEY || s_execPending != EXEC_NONE);
+        if (busy) {
+          rsp = s_job.lastRsp;
+          rsp.status = GD_BLKX_ERR_BUSY;
+          xSemaphoreGive(s_stateMtx);
+          hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+          break;
+        }
+        if (req.total_len == 0U || req.total_len > GD_BLKX_STAGE_MAX_BYTES ||
+            !gdStageInitPartitions() || req.total_len > gdStageCapacityBytes()) {
+          rsp.job_id = req.job_id;
+          rsp.status = (req.total_len == 0U) ? GD_BLKX_ERR_BAD_ARG : GD_BLKX_ERR_NO_MEM;
+          xSemaphoreGive(s_stateMtx);
+          hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+          break;
+        }
+        memset(&s_job, 0, sizeof(s_job));
+        s_job.inStageFlash       = true;
+        s_job.benchOverrideOk    = (req.flags & GD_BLKX_JBF_BENCH_OVERRIDE) != 0U;
+        s_job.minVbatMv          = (req.min_vbat_mv != 0U) ? req.min_vbat_mv : 10700U;
+        s_job.jobId              = req.job_id;
+        s_job.kind               = req.kind;
+        s_job.totalLen32         = req.total_len;
+        s_job.expectedCrc32      = req.crc32;
+        memcpy(s_job.expectedSha256, req.sha256, 32U);
+        s_job.keyTimeoutMs       = (req.key_timeout_ms == 0U) ? 8000U : req.key_timeout_ms;
+        s_job.state              = GD_BLKX_JS_STAGING;
+        xSemaphoreGive(s_stateMtx);
+
+        // Sector-aligned 64 KB chunked erase of blkx_stage with FreeRTOS yields
+        const bool eraseOk = gdStageEraseForBytes(req.total_len);
+
+        xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+        if (!eraseOk) {
+          s_job.state          = GD_BLKX_JS_FAILED;
+          s_job.lastRsp.state  = GD_BLKX_JS_FAILED;
+          s_job.lastRsp.status = GD_BLKX_ERR_NO_MEM;
+          strncpy(s_job.lastRsp.msg, "stage_erase_fail", sizeof(s_job.lastRsp.msg) - 1);
+        } else {
+          s_job.lastRsp.status = GD_BLKX_OK;
+          s_job.lastRsp.state  = GD_BLKX_JS_STAGING;
+        }
+        s_job.lastRsp.job_id = req.job_id;
+        rsp                  = s_job.lastRsp;
+        xSemaphoreGive(s_stateMtx);
+        hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+        break;
+      }
+
       if (len < sizeof(GdBlkxJobBeginReq)) {
         rsp.status = GD_BLKX_ERR_BAD_ARG;
         hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
@@ -1447,10 +1856,11 @@ static void handleHostCommand(const HostFrameMsg& m) {
         rsp.status = (req.total_len > GD_BLKX_JOB_MAX_BYTES) ? GD_BLKX_ERR_NO_MEM : GD_BLKX_ERR_BAD_ARG;
       } else {
         memset(&s_job, 0, sizeof(s_job));
+        s_job.inStageFlash       = false;
         s_job.state              = GD_BLKX_JS_STAGING;
         s_job.jobId              = req.job_id;
         s_job.kind               = req.kind;
-        s_job.totalLen           = req.total_len;
+        s_job.totalLen32         = req.total_len;
         s_job.expectedCrc32      = req.crc32;
         s_job.keyTimeoutMs       = (req.key_timeout_ms == 0) ? 4000U : req.key_timeout_ms;
         s_job.lastRsp.status     = GD_BLKX_OK;
@@ -1465,6 +1875,66 @@ static void handleHostCommand(const HostFrameMsg& m) {
 
     case GD_CMD_BLKX_JOB_DATA: {
       GdBlkxJobRsp rsp = {};
+      if (s_job.inStageFlash) {
+        if (len < sizeof(GdBlkxJobDataV2Hdr)) {
+          rsp.status = GD_BLKX_ERR_BAD_ARG;
+          hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+          break;
+        }
+        GdBlkxJobDataV2Hdr hdr = {};
+        memcpy(&hdr, p, sizeof(hdr));
+        const uint8_t* data   = p + sizeof(hdr);
+        const bool     ackNow = (hdr.flags & GD_BLKX_JDF_ACK_NOW) != 0U;
+
+        xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+        if (s_job.state != GD_BLKX_JS_STAGING || hdr.job_id != s_job.jobId) {
+          rsp = s_job.lastRsp;
+          rsp.status = GD_BLKX_ERR_STATE;
+          xSemaphoreGive(s_stateMtx);
+          if (ackNow) hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+          break;
+        }
+        if (hdr.len == 0U || len < sizeof(hdr) + hdr.len ||
+            (uint64_t)hdr.offset + hdr.len > s_job.totalLen32) {
+          rsp = s_job.lastRsp;
+          rsp.status = GD_BLKX_ERR_BAD_ARG;
+          xSemaphoreGive(s_stateMtx);
+          if (ackNow) hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+          break;
+        }
+        if (hdr.offset != s_job.stagedBytes32) {
+          // Sliding-window drop recovery: report current staged_bytes32 so host rewinds cleanly
+          rsp = s_job.lastRsp;
+          rsp.status = (hdr.offset < s_job.stagedBytes32) ? GD_BLKX_OK : GD_BLKX_ERR_SEQ;
+          xSemaphoreGive(s_stateMtx);
+          if (ackNow) hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+          break;
+        }
+        if (gunkdong_crc16_ccitt(data, hdr.len) != hdr.crc16) {
+          rsp = s_job.lastRsp;
+          rsp.status = GD_BLKX_ERR_CRC;
+          xSemaphoreGive(s_stateMtx);
+          if (ackNow) hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+          break;
+        }
+        const bool wrOk = gdStageWriteChunk(hdr.offset, data, hdr.len);
+        if (!wrOk) {
+          rsp = s_job.lastRsp;
+          rsp.status = GD_BLKX_ERR_NO_MEM;
+        } else {
+          s_job.stagedBytes32        = hdr.offset + hdr.len;
+          s_job.lastRsp.staged_bytes = (s_job.stagedBytes32 > 0xFFFFUL) ? 0xFFFFU : (uint16_t)s_job.stagedBytes32;
+          s_job.lastRsp.staged_bytes32 = s_job.stagedBytes32;
+          s_job.lastRsp.status       = GD_BLKX_OK;
+          rsp                        = s_job.lastRsp;
+        }
+        xSemaphoreGive(s_stateMtx);
+        if (ackNow) {
+          hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+        }
+        break;
+      }
+
       if (len < sizeof(GdBlkxJobDataHdr)) {
         rsp.status = GD_BLKX_ERR_BAD_ARG;
         hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
@@ -1478,7 +1948,7 @@ static void handleHostCommand(const HostFrameMsg& m) {
       if (s_job.state != GD_BLKX_JS_STAGING || hdr.job_id != s_job.jobId) {
         rsp = s_job.lastRsp;
         rsp.status = GD_BLKX_ERR_STATE;
-      } else if (len < sizeof(hdr) + hdr.len || (uint32_t)hdr.offset + hdr.len > s_job.totalLen) {
+      } else if (len < sizeof(hdr) + hdr.len || (uint32_t)hdr.offset + hdr.len > s_job.totalLen32) {
         rsp = s_job.lastRsp;
         rsp.status = GD_BLKX_ERR_BAD_ARG;
       } else if (gunkdong_crc16_ccitt(data, hdr.len) != hdr.crc16) {
@@ -1486,11 +1956,12 @@ static void handleHostCommand(const HostFrameMsg& m) {
         rsp.status = GD_BLKX_ERR_CRC;
       } else {
         memcpy(&s_job.img[hdr.offset], data, hdr.len);
-        uint16_t endPos = (uint16_t)(hdr.offset + hdr.len);
-        if (endPos > s_job.stagedBytes) s_job.stagedBytes = endPos;
-        s_job.lastRsp.staged_bytes = s_job.stagedBytes;
-        s_job.lastRsp.status       = GD_BLKX_OK;
-        rsp                        = s_job.lastRsp;
+        uint32_t endPos = (uint32_t)hdr.offset + hdr.len;
+        if (endPos > s_job.stagedBytes32) s_job.stagedBytes32 = endPos;
+        s_job.lastRsp.staged_bytes   = (uint16_t)s_job.stagedBytes32;
+        s_job.lastRsp.staged_bytes32 = s_job.stagedBytes32;
+        s_job.lastRsp.status         = GD_BLKX_OK;
+        rsp                          = s_job.lastRsp;
       }
       xSemaphoreGive(s_stateMtx);
       hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
@@ -1503,23 +1974,72 @@ static void handleHostCommand(const HostFrameMsg& m) {
       if (len < sizeof(GdBlkxJobCtlReq) || s_job.state != GD_BLKX_JS_STAGING || p[0] != s_job.jobId) {
         rsp = s_job.lastRsp;
         rsp.status = (len < sizeof(GdBlkxJobCtlReq)) ? GD_BLKX_ERR_BAD_ARG : GD_BLKX_ERR_STATE;
-      } else if (s_job.stagedBytes != s_job.totalLen) {
+        xSemaphoreGive(s_stateMtx);
+        hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+        break;
+      }
+      if (s_job.stagedBytes32 != s_job.totalLen32) {
         s_job.state          = GD_BLKX_JS_FAILED;
         s_job.lastRsp.state  = GD_BLKX_JS_FAILED;
         s_job.lastRsp.status = GD_BLKX_ERR_BAD_ARG;
-        rsp                  = s_job.lastRsp;
-      } else {
-        uint32_t crc = gunkdong_crc32_ieee(s_job.img, s_job.totalLen);
+        strncpy(s_job.lastRsp.msg, "incomplete_stage", sizeof(s_job.lastRsp.msg) - 1);
+        rsp = s_job.lastRsp;
+        xSemaphoreGive(s_stateMtx);
+        hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+        break;
+      }
+      if (s_job.inStageFlash) {
+        const uint32_t totalLen = s_job.totalLen32;
+        const uint32_t expCrc   = s_job.expectedCrc32;
+        uint8_t expSha[32];
+        memcpy(expSha, s_job.expectedSha256, 32U);
+        xSemaphoreGive(s_stateMtx);
+
+        // Full streaming IEEE CRC-32 + SHA-256 verification on blkx_stage BEFORE any CAN traffic!
+        uint32_t actualCrc = 0U;
+        uint8_t  actualSha[32]{};
+        const bool digOk = gdStageVerifyDigests(totalLen, expCrc, expSha, &actualCrc, actualSha);
+        GdBlkxJobImgHdrV2 v2Hdr = {};
+        uint32_t totalUpload = 0U;
+        const GdBlkxStatus vst = digOk ? validateStagedJobV2(totalLen, &v2Hdr, &totalUpload) : GD_BLKX_ERR_CRC;
+
+        xSemaphoreTake(s_stateMtx, portMAX_DELAY);
+        s_job.lastRsp.crc32          = actualCrc;
+        s_job.totalUploadBytes32     = totalUpload;
+        s_job.doneUploadBytes32      = 0U;
+        s_job.lastRsp.total_bytes32  = totalUpload;
+        s_job.lastRsp.progress_bytes32 = 0U;
+        s_job.state                  = (vst == GD_BLKX_OK) ? GD_BLKX_JS_VERIFIED : GD_BLKX_JS_FAILED;
+        s_job.lastRsp.state          = s_job.state;
+        s_job.lastRsp.status         = vst;
+        strncpy(s_job.lastRsp.msg, (vst == GD_BLKX_OK) ? "verified_sha256" : "verify_failed",
+                sizeof(s_job.lastRsp.msg) - 1);
+        if (vst == GD_BLKX_OK) {
+          saveJobMetaV2(v2Hdr.bus, v2Hdr.tx_id, v2Hdr.rx_id, false);
+        }
+        rsp = s_job.lastRsp;
+        xSemaphoreGive(s_stateMtx);
+        hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
+        break;
+      }
+
+      {
+        uint32_t crc = gunkdong_crc32_ieee(s_job.img, s_job.totalLen32);
         s_job.lastRsp.crc32 = crc;
         if (crc != s_job.expectedCrc32) {
           s_job.state          = GD_BLKX_JS_FAILED;
           s_job.lastRsp.state  = GD_BLKX_JS_FAILED;
           s_job.lastRsp.status = GD_BLKX_ERR_CRC;
         } else {
-          GdBlkxStatus vst = validateStagedJob(s_job.img, s_job.totalLen);
-          s_job.state          = (vst == GD_BLKX_OK) ? GD_BLKX_JS_VERIFIED : GD_BLKX_JS_FAILED;
-          s_job.lastRsp.state  = s_job.state;
-          s_job.lastRsp.status = vst;
+          uint32_t totalUpload = 0U;
+          GdBlkxStatus vst = validateStagedJob(s_job.img, (uint16_t)s_job.totalLen32, &totalUpload);
+          s_job.totalUploadBytes32     = totalUpload;
+          s_job.doneUploadBytes32      = 0U;
+          s_job.lastRsp.total_bytes32  = totalUpload;
+          s_job.lastRsp.progress_bytes32 = 0U;
+          s_job.state                  = (vst == GD_BLKX_OK) ? GD_BLKX_JS_VERIFIED : GD_BLKX_JS_FAILED;
+          s_job.lastRsp.state          = s_job.state;
+          s_job.lastRsp.status         = vst;
         }
         rsp = s_job.lastRsp;
       }
@@ -1541,9 +2061,20 @@ static void handleHostCommand(const HostFrameMsg& m) {
         rsp = s_job.lastRsp;
         rsp.status = GD_BLKX_ERR_STATE;
       } else {
+        GunkDongTelemetryRsp vTelem = {};
+        gunkdong_vehicle_fill_telemetry(vTelem);
         bool vbatOk = true;
-        readVbatMv(&vbatOk);
-        if (!vbatOk) {
+        uint16_t adcMv = readVbatMv(&vbatOk);
+        uint16_t effVbat = (adcMv > 0U) ? adcMv : vTelem.vbat_mv;
+        if (vTelem.rpm > 0U || vTelem.speed_kph10 > 0U) {
+          rsp = s_job.lastRsp;
+          rsp.status = GD_BLKX_ERR_STATE;
+          strncpy(rsp.msg, "rpm_nonzero", sizeof(rsp.msg) - 1);
+        } else if (s_job.inStageFlash && !s_job.benchOverrideOk && effVbat < ((s_job.minVbatMv != 0U) ? s_job.minVbatMv : 10700U)) {
+          rsp = s_job.lastRsp;
+          rsp.status = GD_BLKX_ERR_NO_VBAT;
+          strncpy(rsp.msg, "vbat_lt_10v7", sizeof(rsp.msg) - 1);
+        } else if (!vbatOk && !s_job.benchOverrideOk) {
           rsp = s_job.lastRsp;
           rsp.status = GD_BLKX_ERR_NO_VBAT;
         } else {
@@ -1563,6 +2094,7 @@ static void handleHostCommand(const HostFrameMsg& m) {
     }
 
     case GD_CMD_BLKX_JOB_KEY: {
+      GdBlkxJobRsp rsp = {};
       if (len >= sizeof(GdBlkxJobKeyReq)) {
         GdBlkxJobKeyReq kr;
         memcpy(&kr, p, sizeof(kr));
@@ -1572,8 +2104,13 @@ static void handleHostCommand(const HostFrameMsg& m) {
           s_job.keyReceived = true;
           xSemaphoreGive(s_keySem);
         }
+        rsp = s_job.lastRsp;
+        rsp.status = GD_BLKX_OK;
         xSemaphoreGive(s_stateMtx);
+      } else {
+        rsp.status = GD_BLKX_ERR_BAD_ARG;
       }
+      hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
       break;
     }
 
@@ -1623,6 +2160,7 @@ static void handleHostCommand(const HostFrameMsg& m) {
       } else if (s_execPending != EXEC_NONE || s_job.state == GD_BLKX_JS_RUNNING || s_job.state == GD_BLKX_JS_WAIT_KEY) {
         rsp.status = GD_BLKX_ERR_BUSY;
       } else {
+        promoteActiveBusAndSwcan();
         strmClearQueueLocked();
         s_strm.cfg             = req;
         s_strm.grantedWindow   = (req.window > s_strm.maxSlots) ? s_strm.maxSlots : req.window;
@@ -1805,8 +2343,8 @@ bool gdBlkxC6Begin(const GdBlkxC6Hal& hal, uint32_t poolBytes, UBaseType_t prio,
     return false;
   }
 
-  BaseType_t ok1 = xTaskCreatePinnedToCore(blkxCmdTask, "gd_blkx_cmd", 4096, nullptr, prio, nullptr, core);
-  BaseType_t ok2 = xTaskCreatePinnedToCore(blkxExecTask, "gd_blkx_exec", 6144, nullptr, prio, nullptr, core);
+  BaseType_t ok1 = xTaskCreatePinnedToCore(blkxCmdTask, "gd_blkx_cmd", 6144, nullptr, prio, nullptr, core);
+  BaseType_t ok2 = xTaskCreatePinnedToCore(blkxExecTask, "gd_blkx_exec", 8192, nullptr, prio, nullptr, core);
   s_started = (ok1 == pdPASS && ok2 == pdPASS);
   return s_started;
 }

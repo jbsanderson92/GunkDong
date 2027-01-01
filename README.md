@@ -221,3 +221,55 @@ Every circuit trace, clean-room protocol driver, bootloader guard, and late-nigh
   <br />
   <sub><em>Late-night bench prototypes, PCB/thermal mods &amp; the shop supervisor.</em></sub>
 </p>
+
+---
+
+## Dual-MCU Flash Memory & Anti-Brick `BLKX` Staging Architecture
+
+To eliminate the risk of a bumped USB-C cable or dropped Bluetooth LE packet interrupting an active ECU flash, the suite uses a dual-MCU **Stage-Verify-Commit** architecture across `GunkDong` (`ESP32-C6`, 4 MB NOR) and `GunkDiag` (`ESP32-P4`, 16 MB NOR):
+
+### 4 MB `GunkDong` (`ESP32-C6`) Custom Partition Layout
+
+| Partition | Type / Subtype | Offset | Size | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| `nvs` | `data` / `nvs` | `0x009000` | `20 KB` (`0x005000`) | Persistent BLE pairing bond, LED theme & calibration settings |
+| `otadata` | `data` / `ota` | `0x00E000` | `8 KB` (`0x002000`) | Bootloader slot selection metadata |
+| `app0` | `app` / `ota_0` | `0x010000` | `1.69 MB` (`0x1B0000`) | `GunkDong` v2.4.8+ Hardware ISO-TP (`STmin` & `P3_client` paced) + autonomous `BLKX` engine |
+| `blkx_stage` | `data` / `0x99` | `0x1C0000` | `2.19 MB` (`0x230000`) | On-dongle NOR staging vault for complete `GDJ2` scripts, RAM flash drivers & `.gbf` payloads |
+| `blkx_meta` | `data` / `0x9A` | `0x3F0000` | `64 KB` (`0x010000`) | Crash-safe `BLKX` commit journal, SHA-256 digest & autonomous progress state |
+
+### 16 MB `GunkDiag` (`ESP32-P4`) Custom Partition Layout
+
+| Partition | Type / Subtype | Offset | Size | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| `nvs` | `data` / `nvs` | `0x009000` | `20 KB` (`0x005000`) | UI preferences, dongle pairing & handheld configuration |
+| `otadata` | `data` / `ota` | `0x00E000` | `8 KB` (`0x002000`) | Dual-slot boot selector (`GunkDiag` <-> `GunkArcade_GPL`) |
+| `app0` | `app` / `ota_0` | `0x010000` | `6.25 MB` (`0x640000`) | Main `GunkDiag` handheld diagnostic, `Offline GunkSPS` & Virtual TIS firmware |
+| `app1` | `app` / `ota_1` | `0x650000` | `6.25 MB` (`0x640000`) | Companion `GunkArcade_GPL` slot |
+| `spiffs` | `data` / `spiffs` | `0xC90000` | `3.31 MB` (`0x350000`) | Unique `512 B` `93LC66A` EEPROM backup vault & `/flash_flight.log` crash recorder |
+| `sec_nvs` | `data` / `nvs` | `0xFE0000` | `64 KB` (`0x010000`) | User-imported offline `$27` security table cache (auto-loaded on cold boot) |
+| `coredump` | `data` / `coredump` | `0xFF0000` | `64 KB` (`0x010000`) | Post-mortem panic & backtrace storage |
+
+### Pre-Flash SHA-256 Staging & Autonomous `+12 V` CAN Execution Flow
+
+1. **Pre-CAN NOR Staging (`GDJ2`):** Before transmitting a single diagnostic session command on CAN, the host (`GunkDiag`, `GunkDongleStudio`, or `Gunk68K`) streams the entire 32-bit `GDJ2` job image (`MOD749` RAM driver + target `.gbf` calibration) into `GunkDong`'s `2.19 MB` `blkx_stage` partition (`480 B` chunks over an 8-chunk BLE 5.0 sliding window or `1024 B` chunks over USB-C).
+2. **Cryptographic & Vehicle Pre-Flight Gate:** `GunkDong` verifies both the streaming **IEEE CRC-32** and **SHA-256** digest across `blkx_stage`, confirms live OBD **`VBAT >= 10.70 V`** and **`RPM == 0`**, and completes the GMLAN **`$27` SecurityAccess** challenge-response (including automatic `10.5 s` keepalive recovery on `NRC 0x37` and zero-key abort protection) **before** arming flash erase.
+3. **Autonomous `+12 V` Completion:** Once `GDJ_OP_COMMIT_POINT` is recorded in `blkx_meta` and `$34` flash erase begins (tracking multi-frame `NRC 0x78` `ResponsePending` windows up to `45 s`), `GunkDong` streams every `$36` block directly from internal NOR flash on vehicle OBD `+12 V` power, verifies Stage-C **`$A2 == 0xE2 0x00`** (3-bank MCRF4XX checksums), and transmits `3x` functional `0x101` `[FE 01 20 ...]` ReturnToNormal frames autonomously even if BLE or USB disconnects mid-flash.
+
+---
+
+## Standalone `Gunk68K` Tech 2 VM, Automatic Offline SAS & Offline `GunkSPS`
+
+- **Non-Destructive `32 MB` `tech2.bin` Working Clone & `.cow` Overlay:** Importing a user-supplied `32 MB` (`33,554,432 B`) PCMCIA `tech2.bin` validates its header/reset vectors and creates a dedicated working copy (`%LOCALAPPDATA%\GunkSuite\tech2\gunk_tech2_work.bin` backed by a 4 KB Copy-on-Write `.cow` delta on Windows, or `/tech2/gunk_tech2_work.bin` on the ESP32-P4 handheld SD card). Your original master `tech2.bin` is never modified, and card overlays can be reset in under `1 ms`.
+- **1-Click `Gunk68K` Launch & Link Handoff:** Click **`[ Launch Gunk68K Tech 2 ]`** in `GunkDongleStudio` to pause Studio's COM/BLE polling, attach `Gunk68K.exe` (`320x240` scaled VFD with Saab Green / Amber / Nordic Blue palettes, mouse + keyboard Tech 2 keypad, and dual-color Amber `TX` / Emerald `RX` `P`/`I`/`K` bus indicators) directly to `GunkDong`, and automatically resume Studio's connection when `Gunk68K.exe` closes.
+- **Zero-Click Automatic Offline Security Access (SAS):** The shared C++ **In-Process Virtual TIS Engine** (`gunk_virtual_tis`) hooks the emulated RS-232 (`MC68332` QSM SCI) TIS channel and `0x00FE0000` PCMCIA SAS sector on the working card overlay. Whenever `GunkDong` observes a live vehicle VIN (`$1A 0x90`) with ignition `ON` or Tech 2 requests TIS Security Access, the offline `POST_AUTH` SAS grant is solved and populated in milliseconds without external TIS servers.
+- **Offline `GunkSPS` (Windows & ESP32-P4 Handheld):** Replaces online TIS/GlobalTIS programming across P-Bus (`03_CIM`, `01_ECM`, `02_TCM`, `09_ESP`) and I-Bus (`04_UEC`, `05_REC`, `06_BCM`, `08_MIU`, `16_ACC`, `10_ICM`):
+  1. **Gather (`Request Info`):** Reads live VIN (`$1A 0x90`) and module `$1A` Hardware/Software/Calibration IDs (`0xCB`, `0xC1`, `0xC2`, `0xCC`) plus dual `$1A 0x45` / `$1A 0x10` ignition-key verification.
+  2. **Cross-Flash Shield & Calibration Choice:** Enforces strict hardware compatibility (allowing `2006-2009` `12803037`/`12803038` -> `12842079AA` while hard-blocking `2003-2005` pre-facelift CIMs and `2010+` `12821667BA` downgrades) and lets you choose **`[1] Latest Factory Stock .gbf`** or **`[2] Gunk Enhanced .gbf`** (staged feature options + recomputed 3-bank MCRF4XX CRCs).
+  3. **Direct `BLKX` Hardware Flash Handoff:** Pauses 68K bus polling, captures a validated `512 B` `93LC66A` EEPROM backup (`03_CIM`), stages the job into `GunkDong`'s `4 MB` `blkx_stage` partition, executes autonomous hardware flashing, sweeps transient post-flash U-codes, and returns `"Programming Complete"` cleanly.
+
+---
+
+## Upcoming Android & iOS Mobile Companion Integration
+
+Native **Android** and **iOS (`CoreBluetooth`)** BLE 5.0 mobile companion apps are in active development on top of the same portable C++ Virtual TIS / `GunkSPS` core and `GunkDong`'s `4 MB` `blkx_stage` autonomous wireless staging engine—bringing live gauges, DTC sweeps, `93LC66A` EEPROM backups, and cable-free anti-brick module updates directly to phones and tablets.

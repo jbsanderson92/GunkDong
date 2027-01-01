@@ -47,8 +47,62 @@ uint8_t    s_rx_bs_count   = 0;
 uint32_t   s_rx_last_cf_ms = 0;
 bool       s_rx_ready      = false;
 
+// 4-slot Single-Frame RX FIFO so back-to-back 7F <sid> 78 + positive SF replies never overwrite s_rx_pdu
+struct IsotpSfSlot {
+  uint8_t  bus;
+  bool     is_ext;
+  uint32_t rx_id;
+  uint8_t  len;
+  uint8_t  data[8];
+};
+static constexpr uint8_t kSfQueueCap = 4U;
+IsotpSfSlot s_sf_q[kSfQueueCap];
+uint8_t     s_sf_head  = 0U;
+uint8_t     s_sf_tail  = 0U;
+uint8_t     s_sf_count = 0U;
+IsotpRxPdu  s_pop_sf_pdu;
+uint8_t     s_pop_kind = 0U; // 0=none, 1=s_sf_q, 2=s_rx_pdu
+
+// P3_client turnaround tracker (>= 12 ms P-Bus, >= 20 ms I-Bus) & in-flight response suppression for $3E
+int64_t  s_last_rx_done_us[CAN_BUS_COUNT] = {0, 0};
+bool     s_awaiting_final_rsp             = false;
+uint32_t s_awaiting_rsp_ms                = 0U;
+
 // TesterPresent Keepalive Timer
 uint32_t s_last_tp_ms = 0;
+
+void note_completed_rx_pdu(uint8_t bus, const uint8_t *data, uint16_t len) {
+  const bool is_nrc78 = (len >= 3U && data[0] == 0x7FU && data[2] == 0x78U);
+  if (is_nrc78) {
+    s_awaiting_final_rsp = true;
+    s_awaiting_rsp_ms    = millis();
+    s_last_tp_ms         = s_awaiting_rsp_ms;
+  } else {
+    s_awaiting_final_rsp = false;
+    if (bus < CAN_BUS_COUNT) {
+      s_last_rx_done_us[bus] = esp_timer_get_time();
+    }
+  }
+}
+
+void enforce_p3_client_turnaround(uint8_t bus) {
+  if (bus >= CAN_BUS_COUNT || s_last_rx_done_us[bus] == 0) {
+    return;
+  }
+  const int64_t p3_min_us = (bus == CAN_BUS_IBUS) ? 20000LL : 12000LL;
+  while (true) {
+    const int64_t elapsed = esp_timer_get_time() - s_last_rx_done_us[bus];
+    if (elapsed >= p3_min_us) {
+      break;
+    }
+    const int64_t rem = p3_min_us - elapsed;
+    if (rem >= 1500LL) {
+      delay(1);
+    } else if (rem > 0LL) {
+      delayMicroseconds((uint32_t)rem);
+    }
+  }
+}
 
 uint32_t decode_stmin_us(uint8_t stmin_raw, uint8_t bus, uint16_t custom_floor_us) {
   uint32_t us = 0;
@@ -60,10 +114,9 @@ uint32_t decode_stmin_us(uint8_t stmin_raw, uint8_t bus, uint16_t custom_floor_u
     us = 127000UL;
   }
 
-  uint32_t floor_us = custom_floor_us;
-  if (floor_us == 0) {
-    floor_us = (bus == CAN_BUS_IBUS) ? ISOTP_IBUS_DEFAULT_FLOOR_US : ISOTP_PBUS_DEFAULT_FLOOR_US;
-  }
+  // Hard minimum floor: >= 1,500 us (>= 1,200 us) on 500 kbps P-Bus and >= 5,000 us on 33.333 kbps I-Bus
+  const uint32_t min_bus_floor = (bus == CAN_BUS_IBUS) ? ISOTP_IBUS_DEFAULT_FLOOR_US : ISOTP_PBUS_DEFAULT_FLOOR_US;
+  const uint32_t floor_us = (custom_floor_us > min_bus_floor) ? (uint32_t)custom_floor_us : min_bus_floor;
   if (us < floor_us) {
     us = floor_us;
   }
@@ -150,6 +203,11 @@ void gunkdong_isotp_reset() {
   s_rx_state = RX_IDLE;
   s_rx_offset = 0;
   s_rx_ready = false;
+  s_sf_head = 0U;
+  s_sf_tail = 0U;
+  s_sf_count = 0U;
+  s_pop_kind = 0U;
+  s_awaiting_final_rsp = false;
 }
 
 void gunkdong_isotp_configure(const IsotpConfig &cfg) {
@@ -179,6 +237,12 @@ bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len) {
   s_tx_last_ok = false;
   s_tx_last_err = ISOTP_TX_ERR_NONE;
 
+  enforce_p3_client_turnaround(s_cfg.bus);
+
+  const bool expects_rsp = !(pdu[0] == 0x20U ||
+                             (pdu[0] == 0x3EU && len >= 2U && (pdu[1] & 0x80U) != 0U) ||
+                             (pdu[0] == 0xA5U && len >= 2U && pdu[1] == 0x03U));
+
   if (len <= 7U) {
     uint8_t sf[8];
     sf[0] = (uint8_t)(len & 0x0FU);
@@ -188,6 +252,8 @@ bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len) {
       s_tx_last_err = (tw_st == GD_TWAI_TX_BUS_OFF) ? ISOTP_TX_ERR_BUS_OFF : ISOTP_TX_ERR_NO_ACK;
       return false;
     }
+    s_awaiting_final_rsp = expects_rsp;
+    s_awaiting_rsp_ms    = millis();
     s_tx_done_latched = true;
     s_tx_last_ok = true;
     return true;
@@ -213,8 +279,10 @@ bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len) {
     return false;
   }
 
+  s_awaiting_final_rsp = expects_rsp;
+  s_awaiting_rsp_ms    = millis();
   s_tx_state = TX_WAIT_FC;
-  s_tx_fc_wait_ms = millis();
+  s_tx_fc_wait_ms = s_awaiting_rsp_ms;
   return true;
 }
 
@@ -286,19 +354,31 @@ bool gunkdong_isotp_on_can_rx(const GunkCanMsg &msg) {
     return true;
   }
 
-  // 2. Single Frame (0x0N)
+  // 2. Single Frame (0x0N) - queued in 4-slot FIFO so 7F <sid> 78 + 01 74 bursts stay armed & lossless
   if (pci_type == 0x00U) {
     const uint8_t sf_len = (uint8_t)(msg.data[0] & 0x0FU);
     if (sf_len == 0 || (uint8_t)(sf_len + 1U) > msg.dlc) {
       return false;
     }
     s_rx_state = RX_IDLE;
-    s_rx_pdu.bus = msg.bus;
-    s_rx_pdu.is_ext = msg.extd;
-    s_rx_pdu.rx_id = msg.id;
-    s_rx_pdu.len = sf_len;
-    memcpy(s_rx_pdu.data, &msg.data[1], sf_len);
-    s_rx_ready = true;
+    note_completed_rx_pdu(msg.bus, &msg.data[1], sf_len);
+    if (s_sf_count < kSfQueueCap) {
+      IsotpSfSlot &sl = s_sf_q[s_sf_tail];
+      sl.bus    = msg.bus;
+      sl.is_ext = msg.extd;
+      sl.rx_id  = msg.id;
+      sl.len    = sf_len;
+      memcpy(sl.data, &msg.data[1], sf_len);
+      s_sf_tail = (uint8_t)((s_sf_tail + 1U) % kSfQueueCap);
+      s_sf_count++;
+    } else {
+      s_rx_pdu.bus    = msg.bus;
+      s_rx_pdu.is_ext = msg.extd;
+      s_rx_pdu.rx_id  = msg.id;
+      s_rx_pdu.len    = sf_len;
+      memcpy(s_rx_pdu.data, &msg.data[1], sf_len);
+      s_rx_ready = true;
+    }
     return true;
   }
 
@@ -350,6 +430,7 @@ bool gunkdong_isotp_on_can_rx(const GunkCanMsg &msg) {
 
     if (s_rx_offset >= s_rx_pdu.len) {
       s_rx_state = RX_IDLE;
+      note_completed_rx_pdu(s_rx_pdu.bus, s_rx_pdu.data, s_rx_pdu.len);
       s_rx_ready = true;
     } else if (s_cfg.fc_bs != 0) {
       if (++s_rx_bs_count >= s_cfg.fc_bs) {
@@ -407,6 +488,7 @@ void gunkdong_isotp_service() {
           s_tx_done_latched = true;
           s_tx_last_ok = true;
           s_tx_last_err = ISOTP_TX_ERR_NONE;
+          s_awaiting_rsp_ms = now_ms;
         } else if (s_tx_bs_limit != 0 && s_tx_bs_count >= s_tx_bs_limit) {
           s_tx_state = TX_WAIT_FC;
           s_tx_fc_wait_ms = now_ms;
@@ -424,9 +506,13 @@ void gunkdong_isotp_service() {
     }
   }
 
-  // Periodic $3E TesterPresent keepalive when idle
+  if (s_awaiting_final_rsp && (uint32_t)(now_ms - s_awaiting_rsp_ms) >= 5500UL) {
+    s_awaiting_final_rsp = false;
+  }
+
+  // Periodic $3E TesterPresent keepalive strictly when idle (suppressed during $34 erase / $36 transfer)
   if (s_cfg.tp_enable && s_cfg.tp_interval_ms >= 250U &&
-      s_tx_state == TX_IDLE && s_rx_state == RX_IDLE) {
+      s_tx_state == TX_IDLE && s_rx_state == RX_IDLE && !s_awaiting_final_rsp) {
     if ((uint32_t)(now_ms - s_last_tp_ms) >= s_cfg.tp_interval_ms) {
       s_last_tp_ms = now_ms;
       const uint8_t dlc = (s_cfg.tp_len >= 1U && s_cfg.tp_len <= 8U) ? s_cfg.tp_len : 8U;
@@ -436,14 +522,33 @@ void gunkdong_isotp_service() {
 }
 
 bool gunkdong_isotp_pop_rx(IsotpRxPdu *&out_pdu_ptr) {
+  if (s_sf_count > 0U) {
+    const IsotpSfSlot &sl = s_sf_q[s_sf_head];
+    s_pop_sf_pdu.bus    = sl.bus;
+    s_pop_sf_pdu.is_ext = sl.is_ext;
+    s_pop_sf_pdu.rx_id  = sl.rx_id;
+    s_pop_sf_pdu.len    = sl.len;
+    memcpy(s_pop_sf_pdu.data, sl.data, sl.len);
+    s_pop_kind  = 1U;
+    out_pdu_ptr = &s_pop_sf_pdu;
+    return true;
+  }
   if (!s_rx_ready) {
+    s_pop_kind  = 0U;
     out_pdu_ptr = nullptr;
     return false;
   }
+  s_pop_kind  = 2U;
   out_pdu_ptr = &s_rx_pdu;
   return true;
 }
 
 void gunkdong_isotp_release_rx() {
-  s_rx_ready = false;
+  if (s_pop_kind == 1U && s_sf_count > 0U) {
+    s_sf_head = (uint8_t)((s_sf_head + 1U) % kSfQueueCap);
+    s_sf_count--;
+  } else if (s_pop_kind == 2U) {
+    s_rx_ready = false;
+  }
+  s_pop_kind = 0U;
 }

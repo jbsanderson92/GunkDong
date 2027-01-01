@@ -420,7 +420,7 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       }
       if (want_en && req.listen_only == 0) {
         if (!gunkdong_twai_is_host_active()) { gunkdong_twai_set_host_active(true); }
-        if (req.bus == CAN_BUS_IBUS && gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
+        if (gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
           gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, false);
         }
       }
@@ -473,7 +473,7 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       const bool rtr  = (f.flags & 0x02U) != 0;
       if (f.bus < CAN_BUS_COUNT && is_obd_car_power_ok()) {
         if (!gunkdong_twai_is_host_active()) { gunkdong_twai_set_host_active(true); }
-        if (f.bus == CAN_BUS_IBUS && gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
+        if (gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
           gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, false);
         }
       }
@@ -559,7 +559,7 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       const uint8_t *pdu_bytes = &payload[sizeof(GunkIsotpPduHdr)];
       if (icfg.bus < CAN_BUS_COUNT && is_obd_car_power_ok()) {
         if (!gunkdong_twai_is_host_active()) { gunkdong_twai_set_host_active(true); }
-        if (icfg.bus == CAN_BUS_IBUS && gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
+        if (gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
           gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, false);
         }
       }
@@ -1231,7 +1231,7 @@ void gunkdong_cobs_service() {
 
   // Emit reassembled ISO-TP RX PDUs (up to 4,128 bytes) & feed Power-Loss Engine
   IsotpRxPdu *rx_pdu = nullptr;
-  if (gunkdong_isotp_pop_rx(rx_pdu) && rx_pdu != nullptr) {
+  while (gunkdong_isotp_pop_rx(rx_pdu) && rx_pdu != nullptr) {
     gunkdong_powerloss_on_isotp_rx(rx_pdu->bus, rx_pdu->rx_id, rx_pdu->data, rx_pdu->len);
 
     static uint8_t s_isotp_evt_buf[sizeof(GunkIsotpPduHdr) + GD_ISOTP_MAX_LEN];
