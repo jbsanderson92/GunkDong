@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "gunkdong_twai.h"
+#include "gunkdong_cobs_proto.h"
 #include "gd_blkx_c6.h"
 #include "gunkdong_pins.h"
 #include "gunkdong_led.h"
@@ -626,6 +627,10 @@ bool gunkdong_twai_set_filter(uint8_t bus, uint32_t id, uint32_t mask, bool is_e
 GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr,
                                    const uint8_t *data, uint8_t dlc, int timeout_ms) {
   if (bus >= CAN_BUS_COUNT || dlc > 8U) {
+    return GD_TWAI_TX_BAD_ARG;
+  }
+  if (!extd && (rtr ? gunkdong_is_sdm_airbag_tx_id(id)
+                    : !gunkdong_is_safe_sdm_raw_can_tx(id, data, dlc))) {
     return GD_TWAI_TX_BAD_ARG;
   }
   if (!s_host_can_active) { gunkdong_twai_set_host_active(true); }

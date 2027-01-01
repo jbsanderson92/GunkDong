@@ -18,6 +18,7 @@
 #include "gunkdong_autonomous.h"
 #include "gunkdong_ble.h"
 #include "esp_timer.h"
+#include <esp_system.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -339,7 +340,23 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
 
   switch (hdr.cmd) {
     case GD_CMD_PING: {
-      send_cobs_packet(GD_RSP_PONG, hdr.seq, payload, hdr.payload_len);
+      if (hdr.payload_len == 4U && payload != nullptr && memcmp(payload, "UPMS", 4U) == 0) {
+        uint8_t upRsp[12];
+        memcpy(upRsp, "UPMS", 4U);
+        const uint32_t upMs = (uint32_t)(esp_timer_get_time() / 1000ULL);
+        upRsp[4] = (uint8_t)(upMs & 0xFFU);
+        upRsp[5] = (uint8_t)((upMs >> 8) & 0xFFU);
+        upRsp[6] = (uint8_t)((upMs >> 16) & 0xFFU);
+        upRsp[7] = (uint8_t)((upMs >> 24) & 0xFFU);
+        const uint32_t rst = (uint32_t)esp_reset_reason();
+        upRsp[8]  = (uint8_t)(rst & 0xFFU);
+        upRsp[9]  = (uint8_t)((rst >> 8) & 0xFFU);
+        upRsp[10] = (uint8_t)((rst >> 16) & 0xFFU);
+        upRsp[11] = (uint8_t)((rst >> 24) & 0xFFU);
+        send_cobs_packet(GD_RSP_PONG, hdr.seq, upRsp, sizeof(upRsp));
+      } else {
+        send_cobs_packet(GD_RSP_PONG, hdr.seq, payload, hdr.payload_len);
+      }
       break;
     }
 
@@ -471,6 +488,11 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       memcpy(&f, payload, sizeof(f));
       const bool extd = (f.flags & 0x01U) != 0;
       const bool rtr  = (f.flags & 0x02U) != 0;
+      if (!extd && (rtr ? gunkdong_is_sdm_airbag_tx_id(f.can_id)
+                        : !gunkdong_is_safe_sdm_raw_can_tx(f.can_id, f.data, f.dlc))) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG, 0x0250U);
+        break;
+      }
       if (f.bus < CAN_BUS_COUNT && is_obd_car_power_ok()) {
         if (!gunkdong_twai_is_host_active()) { gunkdong_twai_set_host_active(true); }
         if (gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {
@@ -557,6 +579,10 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       gunkdong_isotp_configure(icfg);
 
       const uint8_t *pdu_bytes = &payload[sizeof(GunkIsotpPduHdr)];
+      if (!icfg.is_ext && !gunkdong_is_safe_sdm_isotp_tx(icfg.tx_id, pdu_bytes, ph.pdu_len)) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG, 0x0250U);
+        break;
+      }
       if (icfg.bus < CAN_BUS_COUNT && is_obd_car_power_ok()) {
         if (!gunkdong_twai_is_host_active()) { gunkdong_twai_set_host_active(true); }
         if (gunkdong_swcan_get_mode() == SWCAN_MODE_SLEEP) {

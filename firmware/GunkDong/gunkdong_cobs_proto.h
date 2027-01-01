@@ -639,6 +639,76 @@ inline uint32_t gunkdong_crc32_ieee(const uint8_t *data, uint32_t len, uint32_t 
   return ~crc;
 }
 
+// Tuple-safe semantic version encoder: (major * 10000U + minor * 100U + patch)
+// Example: v2.4.8 -> 20408U, v3.0.0 -> 30000U (never use naive `major == 2` checks!).
+static inline constexpr uint32_t gunkdong_ver_tuple(uint8_t major, uint8_t minor, uint8_t patch) {
+  return (static_cast<uint32_t>(major) * 10000UL) +
+         (static_cast<uint32_t>(minor) * 100UL) +
+         static_cast<uint32_t>(patch);
+}
+
+// ============================================================================
+// HARD PYROTECHNIC SAFETY INTERLOCK (Airbag / SRS SDM 0x250 / 0x257 / 0x24C)
+// ============================================================================
+// Compile-time + runtime lock guaranteeing DeviceControl ($AE), RoutineControl ($31),
+// IOControl ($30), and all write/programming/security SIDs ($2E, $3B, $3D, $34, $36,
+// $A5, $27, $10) can NEVER be transmitted to an Airbag / SRS module.
+static inline constexpr bool gunkdong_is_sdm_airbag_tx_id(uint32_t can_id) {
+  const uint32_t id11 = (can_id & 0x1FFFFFFFUL);
+  return (id11 == 0x250UL) || (id11 == 0x257UL) || (id11 == 0x24CUL);
+}
+
+static inline constexpr bool gunkdong_is_safe_sdm_sid(uint8_t sid) {
+  return (sid == 0x04U) || // GMW3110 ClearDiagnosticInformation
+         (sid == 0x14U) || // Fallback ClearDiagnosticInformation
+         (sid == 0x18U) || // ReadDiagnosticTroubleCodesByStatus (read-only)
+         (sid == 0x1AU) || // GMW3110 ReadDataByIdentifier (read-only)
+         (sid == 0x21U) || // ReadDataByLocalIdentifier (read-only)
+         (sid == 0x22U) || // GMW3110 ReadDataByParameterIdentifier (read-only)
+         (sid == 0x3EU) || // GMW3110 TesterPresent (keepalive)
+         (sid == 0xA9U);   // GMW3110 ReadDiagnosticInformation (read-only)
+}
+
+static inline constexpr bool gunkdong_is_safe_sdm_isotp_tx(uint32_t tx_can_id,
+                                                           const uint8_t *pdu,
+                                                           uint16_t pdu_len) {
+  if (!gunkdong_is_sdm_airbag_tx_id(tx_can_id)) return true;
+  if (pdu == nullptr || pdu_len == 0U || pdu_len > 7U) return false;
+  return gunkdong_is_safe_sdm_sid(pdu[0]);
+}
+
+static inline constexpr bool gunkdong_is_safe_sdm_raw_can_tx(uint32_t can_id,
+                                                             const uint8_t *data,
+                                                             uint8_t dlc) {
+  if (!gunkdong_is_sdm_airbag_tx_id(can_id)) return true;
+  if (data == nullptr || dlc < 2U || dlc > 8U) return false;
+  const uint8_t pci_hi = static_cast<uint8_t>(data[0] & 0xF0U);
+  if (pci_hi == 0x30U) {
+    const uint8_t fs = static_cast<uint8_t>(data[0] & 0x0FU);
+    return (dlc >= 3U) && (fs <= 0x02U);
+  }
+  if (pci_hi == 0x00U) {
+    const uint8_t sf_len = static_cast<uint8_t>(data[0] & 0x0FU);
+    if (sf_len == 0U || sf_len > 7U || static_cast<uint8_t>(1U + sf_len) > dlc) return false;
+    return gunkdong_is_safe_sdm_sid(data[1]);
+  }
+  return false;
+}
+
+static_assert(!gunkdong_is_safe_sdm_sid(0xAEU), "Pyrotechnic safety interlock: $AE DeviceControl MUST be blocked on SDM");
+static_assert(!gunkdong_is_safe_sdm_sid(0x30U), "Pyrotechnic safety interlock: $30 IOControl MUST be blocked on SDM");
+static_assert(!gunkdong_is_safe_sdm_sid(0x31U), "Pyrotechnic safety interlock: $31 RoutineControl MUST be blocked on SDM");
+static_assert(!gunkdong_is_safe_sdm_sid(0x2EU), "Pyrotechnic safety interlock: $2E WriteDataById MUST be blocked on SDM");
+static_assert(!gunkdong_is_safe_sdm_sid(0x3BU), "Pyrotechnic safety interlock: $3B WriteDataById MUST be blocked on SDM");
+static_assert(!gunkdong_is_safe_sdm_sid(0x34U), "Pyrotechnic safety interlock: $34 RequestDownload MUST be blocked on SDM");
+static_assert(!gunkdong_is_safe_sdm_sid(0x36U), "Pyrotechnic safety interlock: $36 TransferData MUST be blocked on SDM");
+static_assert(!gunkdong_is_safe_sdm_sid(0xA5U), "Pyrotechnic safety interlock: $A5 ProgrammingMode MUST be blocked on SDM");
+static_assert(!gunkdong_is_safe_sdm_sid(0x27U), "Pyrotechnic safety interlock: $27 SecurityAccess MUST be blocked on SDM");
+static_assert(gunkdong_is_safe_sdm_sid(0x04U) && gunkdong_is_safe_sdm_sid(0x14U) &&
+              gunkdong_is_safe_sdm_sid(0x1AU) && gunkdong_is_safe_sdm_sid(0x22U) &&
+              gunkdong_is_safe_sdm_sid(0xA9U) && gunkdong_is_safe_sdm_sid(0x3EU),
+              "Safe read-only & clear SIDs must be permitted on SDM");
+
 // 7-bit advertised owner hint for a bound_host_id (lets the picker show RE-PAIR vs IN USE
 // without ever broadcasting the id). 0 is reserved for "unbound".
 inline uint8_t gunkdong_bind_owner_hint7(uint32_t host_bind_id) {

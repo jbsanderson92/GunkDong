@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "gunkdong_isotp.h"
+#include "gunkdong_cobs_proto.h"
 #include "esp_timer.h"
 #include <string.h>
 
@@ -227,6 +228,10 @@ const IsotpConfig &gunkdong_isotp_get_config() {
 
 bool gunkdong_isotp_start_tx(const uint8_t *pdu, uint16_t len) {
   if (!s_cfg.enabled || pdu == nullptr || len == 0 || len > ISOTP_MAX_PDU_SIZE) {
+    return false;
+  }
+  if (!s_cfg.is_ext && !gunkdong_is_safe_sdm_isotp_tx(s_cfg.tx_id, pdu, len)) {
+    s_tx_last_err = ISOTP_TX_ERR_NONE;
     return false;
   }
   if (s_tx_state != TX_IDLE) {

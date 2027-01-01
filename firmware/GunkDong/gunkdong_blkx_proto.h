@@ -445,6 +445,7 @@ enum GdjOp : uint8_t {
   GDJ_OP_UPLOAD32_NOADDR = 0x0D,  // u8 sub_last, u16 chunk, u32 blob_off, u32 len, u8 expect_sid, u16 p2, u32 p2star (18 B)
   GDJ_OP_VERIFY_A2       = 0x0E,  // u16 p2_ms, u32 p2star_ms (6 B): $A2 == 0xE2 0x00 Stage-C gate
   GDJ_OP_HVWU            = 0x0F,  // u16 pulse_ms, u16 settle_ms (4 B): SW-CAN 12V HVWU wake pulse
+  GDJ_OP_UPLOAD32_GBF_STREAM = 0x10, // u8 sub_every, u16 chunk, u32 start_wire_off, u32 blob_off, u32 len, u8 expect_sid, u16 p2, u32 p2star (22 B; 0xFF-padded chunks)
 };
 
 static constexpr uint8_t GDJ_IF_FUNCTIONAL      = (1U << 0);
