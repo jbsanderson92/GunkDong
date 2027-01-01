@@ -25,6 +25,14 @@
 
 ---
 
+| `GunkDongleSuite_9440.exe` — `Module Upgrades` & `[ READ CAR ]` Gate | `GunkDongleSuite_9440.exe` — `Module Settings` (`< 1 s` Live Coding) |
+| :---: | :---: |
+| <img src="images/suite-v3-amoled-module-upgrades.png" alt="GunkDongleSuite_9440 True Black AMOLED Module Upgrades tab and READ CAR safety gate" width="420" /> | <img src="images/suite-v3-amoled-module-settings.png" alt="GunkDongleSuite_9440 True Black AMOLED Module Settings tab showing wheel shifter button mapping and comfort options" width="420" /> |
+| **`GunkDiag` Handheld — Wireless Upgrades, SRS Check & Wizards** | **`GunkDiag` Handheld — TCM, `Gunk68K`, Repair Guide & Key Vault** |
+| <img src="images/gunkdiag-v3-apps-upgrades-and-srs.jpg" alt="GunkDiag 3.5-inch Handheld APPS menu page 1" width="420" /> | <img src="images/gunkdiag-v3-apps-tools-and-vault.jpg" alt="GunkDiag 3.5-inch Handheld APPS menu page 2" width="420" /> |
+
+---
+
 ## 2. SD-Card-Free Multi-Year `.gpack` (`2003–2011` `9440` & `2006–2010` `9460`)
 
 - Public GitHub releases ship with **zero copyrighted OEM bytes**.
@@ -42,6 +50,14 @@
 - **Immutable `%LOCALAPPDATA%\GunkSuite\vault_originals\` & Card-Only Couch-Boot:**
   - On first launch, `GunkDongleSuite_9440.exe` and `Gunk68K.exe` back up your untouched `33,554,432-byte` (`32 MB`) PCMCIA card `.bin` and `262,144-byte` (`256 KB`) `MC68332` boot flash `.bin` atomically into `%LOCALAPPDATA%\GunkSuite\vault_originals\` and run off a `< 1 ms`-resettable `.cow` Copy-on-Write working clone (**0-bit mutation** to your source files).
   - **Offline Couch-Boot (`0 V` / No Dongle / Card-Only Ready):** `Gunk68K` never requires `READ CAR` or an attached dongle to boot and browse menus—a valid `32 MB` card + `256 KB` boot flash (`boot_ready`) boots straight through `POST` -> Welcome Screen offline, hot-attaches automatically whenever `GunkDong` connects over USB-C or BLE, and uses imported `.gpack` calibrations + security tables when performing live vehicle security access or module programming.
+
+---
+
+<p align="center">
+  <img src="images/suite-v3-gunk68k-live-emulator.png" alt="Gunk68K 32 MB 68EC020 Card Emulator booted live inside GunkDongleSuite_9440.exe with Nordic Blue VFD and zero READ CAR lock" width="840" />
+  <br />
+  <em><code>Gunk68K Live [✓]</code> running a user-supplied <code>32 MB</code> PCMCIA card image directly inside <code>GunkDongleSuite_9440.exe</code> (Nordic Blue VFD, <code>.COW</code> overlay, active <code>GunkDong</code> link, zero <code>READ CAR</code> lock).</em>
+</p>
 
 ---
 

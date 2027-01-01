@@ -89,6 +89,22 @@ You can build **GunkDong** yourself using the verified schematic, pinout tables,
 | <img src="docs/images/handheld-ble-connected.jpg" alt="Gunk Dongle linked wirelessly over BLE to GunkDiag Handheld" width="380" /> | <img src="docs/images/mobile-car-scanner-ble.jpg" alt="Mobile OBD app connected over BLE ELM327" width="300" /> |
 <!-- GUNKDONG-GALLERY-END -->
 
+### DIY `30×70 mm` Perfboard Build Reference & `v3.0.0` Ecosystem Showcase
+
+<p align="center">
+  <img src="docs/images/gunk-v3-ecosystem-and-diy-collage.jpg" alt="Gunk v3.0.0 DIY ESP32-C6 Dual-CAN Perfboard Build and GunkDiag 3.5-inch Wireless BLE 5.0 Handheld Menus" width="820" />
+  <br />
+  <em><code>GunkDong</code> DIY <code>30×70 mm</code> Dual-CAN perfboard build (top component placement &amp; underside wiring) alongside the <code>GunkDiag</code> <code>v3.0.0</code> wireless BLE 5.0 Handheld menus.</em>
+</p>
+
+| DIY `30×70 mm` Perfboard — Top Component Placement | DIY `30×70 mm` Perfboard — Underside Wiring & Passives |
+| :---: | :---: |
+| <img src="docs/images/gunkdong-diy-perfboard-top.jpg" alt="GunkDong DIY perfboard top side showing ESP32-C6 SuperMini, 1N5822 diode, 5V buck, SN65HVD230 VP230 with R2 120-ohm removed, and TH8056KDC SOIC-8 adapter" width="400" /> | <img src="docs/images/gunkdong-diy-perfboard-underside.jpg" alt="GunkDong DIY perfboard underside point-to-point wiring and 220k/15k VBAT, 6.49k LOAD, and 10k RXD pull-up resistors" width="400" /> |
+| *`ESP32-C6 SuperMini`, `D1` `1N5822`, `5 V` buck, blue `SN65HVD230` (`VP230`) **with `R2` `120 Ω` desoldered**, and `TH8056KDC` `SOIC-8` adapter* | *Point-to-point underside routing with `1/2 W` metal-film `220 kΩ / 15 kΩ` `GPIO 0` `VBAT` divider, `6.49 kΩ` `LOAD`, and `10 kΩ` `RXD` pull-up* |
+| **Companion `GunkDongleSuite_9440.exe` (True Black AMOLED + WinRT BLE)** | **Live `Gunk68K` `32 MB` Card Emulator over `GunkDong`** |
+| <img src="docs/images/suite-v3-amoled-module-upgrades.png" alt="GunkDongleSuite_9440 v3.0.0 True Black AMOLED Module Upgrades & READ CAR safety gate" width="400" /> | <img src="docs/images/suite-v3-gunk68k-live-emulator.png" alt="Gunk68K 32 MB live card emulator running inside GunkDongleSuite_9440 over GunkDong" width="400" /> |
+
+
 ---
 
 ## Verified Master Pinout Summary (`ESP32-C6 SuperMini` — `gunkdong_pins.h`)

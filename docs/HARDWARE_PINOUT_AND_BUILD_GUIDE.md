@@ -35,6 +35,12 @@ Every GPIO, transceiver IC pin, passive resistor, and J1962 OBD-II connection be
 
 For `2003–2014` `9440` and `2006–2010` `9460` platforms, **only the Core Dual-CAN stage (`U2` HS-CAN + `U3` SW-CAN + `GPIO 0` `VBAT` divider)** is required.
 
+
+| Reference DIY `30×70 mm` Perfboard — Top Component Side | Reference DIY `30×70 mm` Perfboard — Underside Point-to-Point Wiring |
+| :---: | :---: |
+| <img src="images/gunkdong-diy-perfboard-top.jpg" alt="GunkDong DIY perfboard top component layout showing ESP32-C6 SuperMini, 1N5822 diode, 5V buck, SN65HVD230 VP230 with R2 120-ohm removed, and TH8056KDC SOIC-8 adapter" width="400" /> | <img src="images/gunkdong-diy-perfboard-underside.jpg" alt="GunkDong DIY perfboard underside wiring and through-hole 220k/15k VBAT, 6.49k LOAD, and 10k RXD pull-up resistors" width="400" /> |
+| *Left: `ESP32-C6 SuperMini` • Top: `D1` `1N5822` + `5 V` buck • Center: blue `SN65HVD230` (`VP230`) **with `R2` (`120 Ω`) desoldered** (`R1` `103` kept) • Right: `TH8056KDC` on `SOIC-8` DIP adapter* | *Underside point-to-point wiring and `1/2 W` metal-film passives (`220 kΩ / 15 kΩ` `GPIO 0` `VBAT` divider, `6.49 kΩ` `TH8056` `Pin 6 ↔ Pin 7` `LOAD`, `10 kΩ` `RXD` pull-up)* |
+
 ### A. `U2`: `SN65HVD230` (`VP230`, `SOIC-8`) — `500 kbps` HS-CAN (`TWAI0`)
 
 | `SN65HVD230` Pin | Name | Destination | Notes |
