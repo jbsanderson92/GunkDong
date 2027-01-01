@@ -760,7 +760,8 @@ static GdBlkxStatus validateStagedJob(const uint8_t* img, uint16_t totalLen, uin
 }
 
 static GdBlkxStatus validateStagedJobV2(uint32_t totalLen, GdBlkxJobImgHdrV2* outHdr, uint32_t* outTotalUploadBytes) {
-  if (totalLen < sizeof(GdBlkxJobImgHdrV2) || totalLen > GD_BLKX_STAGE_MAX_BYTES) return GD_BLKX_ERR_SCRIPT;
+  const uint32_t stageCap = gdStageInitPartitions() ? gdStageCapacityBytes() : 0UL;
+  if (totalLen < sizeof(GdBlkxJobImgHdrV2) || totalLen > stageCap) return GD_BLKX_ERR_SCRIPT;
   GdBlkxJobImgHdrV2 hdr = {};
   if (!gdStageReadChunk(0U, &hdr, sizeof(hdr))) return GD_BLKX_ERR_NO_MEM;
   if (hdr.magic != GD_BLKX_JOB_MAGIC_V2 || hdr.bus > 1U || gunkdong_is_sdm_airbag_tx_id(hdr.tx_id) ||
@@ -1685,7 +1686,8 @@ static void handleHostCommand(const HostFrameMsg& m) {
         s_linkType = req.link;
         s_linkMtu  = req.link_mtu;
       }
-      const bool hasStage = gdStageInitPartitions() && (gdStageCapacityBytes() >= GD_BLKX_STAGE_MAX_BYTES);
+      const uint32_t stageCap = gdStageInitPartitions() ? gdStageCapacityBytes() : 0UL;
+      const bool hasStage = (stageCap >= GD_BLKX_MIN_CAPABLE_STAGE_BYTES);
       GdBlkxHelloRsp rsp = {};
       rsp.ver            = GD_BLKX_VERSION;
       rsp.features       = hasStage ? GD_BLKX_FEAT_ALL_V2 : GD_BLKX_FEAT_ALL;
@@ -1704,7 +1706,7 @@ static void handleHostCommand(const HostFrameMsg& m) {
       rsp.vbat_present    = vbatOk ? 1U : 0U;
       rsp.hold_tp_ms      = GD_BLKX_HOLD_TP_MS;
       rsp.host_silence_ms = GD_BLKX_HOST_SILENCE_MS;
-      rsp.stage_max_bytes = hasStage ? GD_BLKX_STAGE_MAX_BYTES : 0UL;
+      rsp.stage_max_bytes = hasStage ? stageCap : 0UL;
       hostSendSafe(GD_RSP_BLKX_HELLO, m.seq, &rsp, sizeof(rsp));
       break;
     }
@@ -1831,8 +1833,8 @@ static void handleHostCommand(const HostFrameMsg& m) {
           hostSendSafe(GD_RSP_BLKX_JOB, m.seq, &rsp, sizeof(rsp));
           break;
         }
-        if (req.total_len == 0U || req.total_len > GD_BLKX_STAGE_MAX_BYTES ||
-            !gdStageInitPartitions() || req.total_len > gdStageCapacityBytes()) {
+        const uint32_t stageCap = gdStageInitPartitions() ? gdStageCapacityBytes() : 0UL;
+        if (req.total_len == 0U || stageCap < GD_BLKX_MIN_CAPABLE_STAGE_BYTES || req.total_len > stageCap) {
           rsp.job_id = req.job_id;
           rsp.status = (req.total_len == 0U) ? GD_BLKX_ERR_BAD_ARG : GD_BLKX_ERR_NO_MEM;
           xSemaphoreGive(s_stateMtx);
@@ -2471,6 +2473,23 @@ void gdBlkxC6OnHostLinkChange(bool up) {
 bool gdBlkxC6OwnsBus(uint8_t bus) {
   if (bus > 1U) return false;
   return (s_ownedBusMask & (uint8_t)(1U << bus)) != 0;
+}
+
+bool gdBlkxC6IsBusyForOta() {
+  if (!s_started) return false;
+  if (s_ownedBusMask != 0U || s_execPending != EXEC_NONE) return true;
+  if (s_job.state == GD_BLKX_JS_STAGING ||
+      s_job.state == GD_BLKX_JS_VERIFIED ||
+      s_job.state == GD_BLKX_JS_RUNNING ||
+      s_job.state == GD_BLKX_JS_WAIT_KEY) {
+    return true;
+  }
+  if (s_strm.state == GD_BLKX_SS_RUNNING ||
+      s_strm.state == GD_BLKX_SS_FAULT ||
+      s_strm.state == GD_BLKX_SS_HOLD_ALIVE) {
+    return true;
+  }
+  return false;
 }
 
 uint32_t gdBlkxC6CapFlags() {

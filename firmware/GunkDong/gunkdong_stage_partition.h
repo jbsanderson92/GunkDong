@@ -1,9 +1,11 @@
 #pragma once
 /*
- * gunkdong_stage_partition.h ? WDT-Safe 4 MB Flash Staging & Digest Verifier
+ * gunkdong_stage_partition.h - WDT-Safe 4 MB Dual-OTA Flash Staging & Digest Verifier
  * Partition layout:
- *   blkx_stage : 0x1C0000 (2,293,760 B / 2.19 MB, 4 KB sector aligned)
- *   blkx_meta  : 0x3F0000 (   65,536 B /   64 KB, 4 KB sector aligned)
+ *   app0       : 0x010000 (1,376,256 B / 1.3125 MB, ota_0)
+ *   app1       : 0x160000 (1,376,256 B / 1.3125 MB, ota_1)
+ *   blkx_stage : 0x2B0000 (1,310,720 B / 1.2500 MB, 4 KB sector aligned)
+ *   blkx_meta  : 0x3F0000 (   65,536 B / 64.000 KB, 4 KB sector aligned)
  */
 #include <Arduino.h>
 #include <esp_partition.h>

@@ -27,3 +27,9 @@ void    gunkdong_autonomous_service();
 uint8_t gunkdong_autonomous_get_kill_layer();
 uint8_t gunkdong_autonomous_get_cooldown_sec();
 uint8_t gunkdong_autonomous_get_native_gunk_fw_mask();
+
+// v3.0 Facelift (2007-2011 9440 & 2006-2010 9460) SW-CAN Cluster Info HUD & Diag Traffic Lock
+bool       gunkdong_autonomous_is_diag_locked();
+bool       gunkdong_autonomous_is_flash_safe();
+void       gunkdong_cluster_hud_get_cfg(GdClusterHudCfg &out_cfg);
+GunkStatus gunkdong_cluster_hud_set_cfg(const GdClusterHudCfg &cfg, bool save_nvs = true);

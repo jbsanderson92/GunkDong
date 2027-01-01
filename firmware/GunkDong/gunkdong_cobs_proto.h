@@ -66,6 +66,8 @@ static constexpr uint32_t GD_CAP_J2534_RPC    = (1UL << 9);
 static constexpr uint32_t GD_CAP_POWERLOSS    = (1UL << 10);
 static constexpr uint32_t GD_CAP_AUTONOMOUS   = (1UL << 11);
 static constexpr uint32_t GD_CAP_TEMP_SENS    = (1UL << 12);
+// Note: (1UL << 13) is GD_CAP_BLKX in gunkdong_blkx_proto.h
+static constexpr uint32_t GD_CAP_DUAL_OTA_C6  = (1UL << 14);
 
 // Heartbeat / Recovery Status Flags (GunkDongTelemetryRsp::hb_flags)
 static constexpr uint8_t GD_HB_FLG_RECOVERY_PENDING   = (1U << 0);
@@ -149,6 +151,18 @@ enum GunkCobsCmd : uint8_t {
   GD_CMD_VBAT_GET_CAL       = 0x1F,
   GD_CMD_VBAT_SET_CAL       = 0x0F,
 
+  // v3.0 Carbon Master Fast Car Scan & Facelift Cluster Info HUD (Host -> GunkDong)
+  GD_CMD_FAST_CAR_SCAN      = 0x30,
+  GD_CMD_CLUSTER_HUD_CFG    = 0x31,
+  GD_CMD_CLUSTER_HUD_GET    = 0x32,
+
+  // v3.0 Brick-Proof Dual-OTA Firmware Update over USB-C & BLE 5.0 (Host -> GunkDong)
+  GD_CMD_FW_OTA_BEGIN       = 0x34,
+  GD_CMD_FW_OTA_DATA        = 0x35,
+  GD_CMD_FW_OTA_COMMIT      = 0x36,
+  GD_CMD_FW_OTA_ABORT       = 0x37,
+  GD_CMD_FW_OTA_QUERY       = 0x38,
+
   // Synchronous Responses (GunkDong -> Host)
   GD_RSP_PONG               = 0x81,
   GD_RSP_HELLO_INFO         = 0x82,
@@ -162,6 +176,9 @@ enum GunkCobsCmd : uint8_t {
   GD_RSP_CABLE_BENCH_PING   = 0x9D,
   GD_RSP_CABLE_BENCH_STREAM = 0x9E,
   GD_RSP_VBAT_CAL           = 0x9F,
+  GD_RSP_FAST_CAR_SCAN      = 0xB0,
+  GD_RSP_CLUSTER_HUD_CFG    = 0xB1,
+  GD_RSP_FW_OTA             = 0xB4,
 
   // Asynchronous Bus Events (GunkDong -> Host)
   GD_EVT_RAW_CAN_RX         = 0xE5,
@@ -499,6 +516,12 @@ struct GdHelloAuthReq {
   uint32_t host_bind_id;
 };
 
+static constexpr uint32_t GD_HELLO_SUITE_AUTH_MAGIC = 0x47535043UL; // "GSPC" Windows Suite / Gunk68K WinRT BLE direct auth
+struct GdHelloAuthReqV2 {
+  uint32_t host_bind_id;
+  uint32_t suite_magic;
+};
+
 struct GdCablePingPayload {
   uint32_t seq32;
   uint32_t host_tx_us;
@@ -609,7 +632,172 @@ struct GdVbatCalConfig {
   uint8_t  reserved;
 };
 
+// ---- v3.0 Two-Stage Sub-250ms Fast Car Scan & On-CIM DID 0xF8 Manifest ------
+static constexpr uint8_t GD_FAST_SCAN_STAGE1_ONLY = (1U << 0); // <25ms P-Bus 03_CIM burst only
+static constexpr uint8_t GD_FAST_SCAN_STAGE2_LIVE = (1U << 1); // ~200ms pipelined P+I-Bus live verification
+static constexpr uint8_t GD_FAST_SCAN_FORCE_HVWU  = (1U << 2); // force 12V SW-CAN HVWU even if bus recently seen
+
+// Canonical 10-Module Fast-Scan / DID 0xF8 Registry Indices (0..9)
+enum GdFastModIndex : uint8_t {
+  GD_FMOD_CIM = 0, // 03_CIM (P-Bus 0x245)
+  GD_FMOD_UEC = 1, // 04_UEC (I-Bus 0x24F)
+  GD_FMOD_REC = 2, // 05_REC (I-Bus 0x249)
+  GD_FMOD_ACC = 3, // 16_ACC (I-Bus 0x245)
+  GD_FMOD_BCM = 4, // 06_BCM (I-Bus 0x241/0x242)
+  GD_FMOD_MIU = 5, // 08_MIU / IPC (I-Bus 0x246/0x247)
+  GD_FMOD_DDM = 6, // 17_DDM (I-Bus 0x243)
+  GD_FMOD_PDM = 7, // 18_PDM (I-Bus 0x248)
+  GD_FMOD_ECM = 8, // 01_ECM (P-Bus 0x7E0)
+  GD_FMOD_TCM = 9, // 02_TCM (P-Bus 0x7E1)
+  GD_FMOD_COUNT = 10
+};
+
+static constexpr uint8_t GD_FMOD_FLG_ONLINE   = (1U << 0);
+static constexpr uint8_t GD_FMOD_FLG_GUNKED   = (1U << 1);
+static constexpr uint8_t GD_FMOD_FLG_F7_VALID = (1U << 2);
+static constexpr uint8_t GD_FMOD_FLG_CACHED   = (1U << 3);
+
+struct GdFastCarScanReq {
+  uint8_t flags;   // GD_FAST_SCAN_* (0 = Stage 1 + Stage 2 full sub-250ms scan)
+  uint8_t rsv[3];
+};
+
+struct GdFastModSlot {
+  uint32_t hw_pn;        // $1A 0xCB
+  uint32_t sw_pn;        // $1A 0xC1
+  uint8_t  rev_and_opts; // bits 7..5 = patch gen, bits 4..0 = option-CRC summary
+  uint8_t  flags;        // GD_FMOD_FLG_*
+};
+
+struct GdFastCarScanRsp {
+  uint8_t       status;               // GunkStatus
+  uint8_t       cim_online;           // 1 if 03_CIM answered on P-Bus 0x645
+  uint8_t       ign_on;               // 1 if ignition key is in ON (+15/+X)
+  uint8_t       key_valid;            // 1 if married key authenticated in ISM
+  uint16_t      vbat_mv;              // Live OBD battery voltage (mV)
+  uint16_t      model_year;           // Decoded VIN MY (2003..2014)
+  uint8_t       platform_code;        // 0=Unknown, 1=9440 (Saab 9-3), 2=9460 (Cadillac BLS)
+  uint8_t       cim_era;              // 0=Unknown, 1=Era A (03-05), 2=Era B (06-09), 3=Era C (10-11/BLS)
+  uint8_t       f8_valid;             // 1 if 03_CIM DID 0xF8 GunkCarRegistry has valid magic+CRC
+  uint8_t       swapped_cim_detected; // 1 if f8_valid && vinTailCrc16 != live VIN CRC16
+  uint8_t       needs_f8_resync;      // 1 if live module state differs from 03_CIM DID 0xF8
+  uint8_t       stage2_ran;           // 1 if Stage 2 live verification completed
+  uint32_t      stage1_us;            // Stage 1 elapsed microseconds (<25,000 us target)
+  uint32_t      stage2_us;            // Stage 2 elapsed microseconds
+  uint16_t      live_online_mask16;   // Bitmask (0..9) of online modules
+  uint16_t      live_gunked_mask16;   // Bitmask (0..9) of Gunked modules
+  char          vin[18];              // NUL-terminated 17-char chassis VIN
+  uint8_t       cim_opt_f7[16];       // Raw $1A 0xF7 GunkModOptionBlock (if Gunked)
+  uint8_t       cim_reg_f8[24];       // Raw $1A 0xF8 GunkCarRegistry (if Gunked)
+  GdFastModSlot mods[GD_FMOD_COUNT];  // Per-module HW/SW/Gunk summary
+};
+
+// ---- v3.0 2007-2011 9440 & 9460 SW-CAN In-Cluster Display (`Cluster Info HUD`) ----
+enum GdClusterHudPage : uint8_t {
+  GD_CHUD_PAGE_BOOST_VAC     = 0, // Turbo Boost / Manifold Pressure
+  GD_CHUD_PAGE_COOLANT_TEMP  = 1, // Coolant & Intake Air Temp
+  GD_CHUD_PAGE_BATTERY_VOLT  = 2, // Battery Voltage & Charging Load
+  GD_CHUD_PAGE_TORQUE_POWER  = 3, // Live Engine Torque & Power
+  GD_CHUD_PAGE_ETHANOL_TRION = 4, // BioPower Ethanol % / DPF Soot % / Trionic Status
+  GD_CHUD_PAGE_COUNT         = 5
+};
+
+static constexpr uint8_t GD_CHUD_UNIT_FAHRENHEIT = (1U << 0);
+static constexpr uint8_t GD_CHUD_UNIT_PSI        = (1U << 1);
+static constexpr uint8_t GD_CHUD_UNIT_HP_LBFT    = (1U << 2);
+
+struct GdClusterHudCfg {
+  uint8_t  hud_enable;           // 0 = OFF, 1 = ON (2007-2011 9440 & 2006-2010 9460 IPC)
+  uint8_t  active_page;          // GdClusterHudPage (0..4, cycled via wheel CLR/SET/thumbwheel)
+  uint8_t  comfort_blinks;       // 0 = Defer to CIM, 3..5 = 3-5 blink comfort turn assist
+  uint8_t  units_flags;          // GD_CHUD_UNIT_*
+  uint8_t  suspended_by_diag;    // Read-only: 1 whenever diag_lock, flash_safe, or BLKX job active
+  uint8_t  wheel_btn_last;       // Read-only: last SW-CAN 0x290 wheel button code
+  int16_t  live_boost_kpa10;     // Read-only: relative boost in 0.1 kPa (-1000..+2500)
+  int16_t  live_torque_nm;       // Read-only: Trionic/EDC16 live torque (Nm)
+  int16_t  live_power_hp;        // Read-only: computed live power (HP)
+  uint8_t  live_ethanol_pct;     // Read-only: BioPower E85 blend % (0..85)
+  uint8_t  live_dpf_soot_pct;    // Read-only: Diesel DPF load % (0..100)
+  char     hud_line_preview[24]; // Read-only: active 20-char cluster text line
+};
+
+// ---- v3.0 Brick-Proof Dual-OTA Firmware Update Wire Protocol (USB-C + BLE 5.0) ----
+enum GdFwOtaStatus : uint8_t {
+  GD_OTA_OK             = 0x00,
+  GD_OTA_ERR_BAD_ARG    = 0x01,
+  GD_OTA_ERR_CAN_BUSY   = 0x02, // Active CAN / ISO-TP / BLKX / Power-Loss session
+  GD_OTA_ERR_NO_PART    = 0x03, // Dual-OTA partition missing or image exceeds slot capacity
+  GD_OTA_ERR_BAD_HDR    = 0x04, // Invalid ESP image magic (0xE9) or wrong MCU chip_id
+  GD_OTA_ERR_STATE      = 0x05, // Out-of-order command or session_id mismatch
+  GD_OTA_ERR_SEQ_OFFSET = 0x06, // Non-contiguous offset; rewind to GdFwOtaRsp::staged_bytes
+  GD_OTA_ERR_CRC        = 0x07, // Chunk CRC16 or NOR readback CRC32 mismatch
+  GD_OTA_ERR_SHA256     = 0x08, // NOR readback SHA-256 mismatch
+  GD_OTA_ERR_FLASH_IO   = 0x09, // esp_ota_begin / write / end / set_boot_partition failure
+};
+
+enum GdFwOtaState : uint8_t {
+  GD_OTA_STATE_IDLE      = 0x00,
+  GD_OTA_STATE_RECEIVING = 0x01,
+  GD_OTA_STATE_VERIFIED  = 0x02,
+  GD_OTA_STATE_REBOOTING = 0x03,
+  GD_OTA_STATE_FAILED    = 0x04,
+};
+
+static constexpr uint8_t  GD_ESP_IMAGE_MAGIC          = 0xE9U;
+static constexpr uint16_t GD_ESP_CHIP_ID_C6           = 0x000DU;
+static constexpr uint16_t GD_ESP_CHIP_ID_P4           = 0x0012U;
+static constexpr uint8_t  GD_OTA_DATA_FLG_ACK_NOW     = (1U << 0);
+static constexpr uint8_t  GD_OTA_COMMIT_FLG_NO_REBOOT = (1U << 0);
+static constexpr uint8_t  GD_OTA_COMMIT_FLG_DRY_RUN   = (1U << 1);
+
+struct GdFwOtaBeginReq {
+  uint8_t  session_id;
+  uint8_t  flags;
+  uint16_t target_chip_id;   // GD_ESP_CHIP_ID_C6 (0x000D)
+  uint32_t total_bytes;      // Firmware .bin byte length
+  uint32_t image_crc32;      // IEEE CRC-32 of entire .bin
+  uint8_t  image_sha256[32]; // SHA-256 of entire .bin
+};
+
+struct GdFwOtaDataHdr {
+  uint8_t  session_id;
+  uint8_t  flags;            // GD_OTA_DATA_FLG_ACK_NOW
+  uint16_t chunk_len;        // 1..1024 B (480 B over BLE 8-chunk sliding window)
+  uint32_t offset;           // Contiguous byte offset in target OTA partition
+  uint16_t crc16;            // CRC-16/CCITT-FALSE over chunk payload
+  uint16_t seq16;            // Chunk sequence number
+  // Followed immediately by data[chunk_len]
+};
+
+struct GdFwOtaCommitReq {
+  uint8_t  session_id;
+  uint8_t  flags;            // GD_OTA_COMMIT_FLG_*
+  uint16_t rsv;
+  uint32_t expected_crc32;
+  uint8_t  expected_sha256[32];
+};
+
+struct GdFwOtaRsp {
+  uint8_t  status;           // GdFwOtaStatus
+  uint8_t  state;            // GdFwOtaState
+  uint8_t  session_id;
+  uint8_t  running_slot;     // 0 = ota_0, 1 = ota_1, 0xFF = factory/other
+  uint8_t  target_slot;      // 0 = ota_0, 1 = ota_1, 0xFF = none
+  uint8_t  rollback_armed;   // 1 if Dual-OTA rollback protection active
+  uint16_t target_chip_id;   // Running MCU chip ID (0x000D on ESP32-C6)
+  uint32_t slot_capacity;    // Target OTA slot capacity in bytes (1,376,256 B on C6)
+  uint32_t staged_bytes;     // Contiguous bytes written so far
+  uint32_t total_bytes;      // Expected total bytes
+  uint32_t running_crc32;    // IEEE CRC-32 of staged bytes
+  char     msg[24];          // Compact status message
+};
+
 #pragma pack(pop)
+
+static_assert(sizeof(GdFwOtaBeginReq) == 44, "GdFwOtaBeginReq must be 44 bytes");
+static_assert(sizeof(GdFwOtaDataHdr) == 12, "GdFwOtaDataHdr must be 12 bytes");
+static_assert(sizeof(GdFwOtaCommitReq) == 40, "GdFwOtaCommitReq must be 40 bytes");
+static_assert(sizeof(GdFwOtaRsp) == 48, "GdFwOtaRsp must be 48 bytes");
 
 // Clean-room CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF)
 inline uint16_t gunkdong_crc16_ccitt(const uint8_t *data, uint32_t len) {

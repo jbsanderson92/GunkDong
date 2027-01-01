@@ -85,6 +85,7 @@ portMUX_TYPE       s_elm_tx_mux             = portMUX_INITIALIZER_UNLOCKED;
 
 GdBleConfig        s_cfg;
 uint32_t           s_bound_host_id          = 0U;
+uint32_t           s_bound_pc_id            = 0U;
 bool               s_stack_started          = false;
 bool               s_adv_configured         = false;
 
@@ -458,6 +459,7 @@ void save_cfg_nvs() {
     prefs.putUChar("en", s_cfg.ble_enabled);
     prefs.putUChar("rb", s_cfg.require_bonding);
     prefs.putUInt("bhid", s_bound_host_id);
+    prefs.putUInt("pcid", s_bound_pc_id);
     prefs.end();
   }
 }
@@ -1088,10 +1090,12 @@ void gunkdong_ble_init() {
       s_cfg.ble_enabled  = prefs.getUChar("en", 1U) ? 1U : 0U;
       s_cfg.elm_ble_mode = s_cfg.ble_enabled;
       s_bound_host_id    = prefs.getUInt("bhid", 0U);
+      s_bound_pc_id      = prefs.getUInt("pcid", 0U);
     } else {
       s_cfg.ble_enabled  = prefs.getUChar("en", 1U) ? 1U : 0U;
       s_cfg.elm_ble_mode = s_cfg.ble_enabled;
       s_bound_host_id    = prefs.getUInt("bhid", 0U);
+      s_bound_pc_id      = prefs.getUInt("pcid", 0U);
       wipe_bonds_once    = true;
     }
     prefs.end();
@@ -1254,8 +1258,9 @@ void gunkdong_ble_cobs_try_auth(uint32_t host_bind_id) {
     }
     return;
   }
-  // Wireless BLE (ROLE_COBS): authorize ONLY if matching saved P4 ID, OR first-time bind inside 60s window
-  if (s_bound_host_id != 0U && host_bind_id == s_bound_host_id) {
+  // Wireless BLE (ROLE_COBS): authorize if matching saved P4 ID or saved PC ID, OR first-time bind inside 60s window
+  if ((s_bound_host_id != 0U && host_bind_id == s_bound_host_id) ||
+      (s_bound_pc_id != 0U && host_bind_id == s_bound_pc_id)) {
     s_cobs_peer_authed = true;
     return;
   }
@@ -1264,6 +1269,20 @@ void gunkdong_ble_cobs_try_auth(uint32_t host_bind_id) {
     save_cfg_nvs();
     s_cobs_peer_authed = true;
   }
+}
+
+void gunkdong_ble_cobs_try_suite_auth(uint32_t host_bind_id, uint32_t suite_magic) {
+  if (host_bind_id == 0U || suite_magic != GD_HELLO_SUITE_AUTH_MAGIC) {
+    gunkdong_ble_cobs_try_auth(host_bind_id);
+    return;
+  }
+  // Windows Suite / Gunk68K direct WinRT BLE or USB coexistence: store in dedicated PC slot
+  // so P4 Handheld's s_bound_host_id ("bhid") is never overwritten!
+  if (s_bound_pc_id != host_bind_id) {
+    s_bound_pc_id = host_bind_id;
+    save_cfg_nvs();
+  }
+  s_cobs_peer_authed = true;
 }
 
 void gunkdong_ble_on_boot_button_tap() {
@@ -1336,7 +1355,7 @@ void gunkdong_ble_service(bool bus_awake, bool usb_host_active) {
   const uint32_t nz_now = nonzero_ms(now_ms);
   const bool link_up_pre = is_link_connected();
 
-  if (bus_awake) {
+  if (bus_awake || usb_host_active) {
     s_last_bus_awake_ms = nz_now;
     if (s_parked_ble_asleep) {
       s_parked_ble_asleep = false;

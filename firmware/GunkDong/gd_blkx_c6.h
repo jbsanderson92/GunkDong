@@ -57,6 +57,9 @@ void     gdBlkxC6OnHostLinkChange(bool up);
 // True while BLKX owns the ISO-TP channel on `bus` (pause native ISO-TP / periodic $3E there).
 bool     gdBlkxC6OwnsBus(uint8_t bus);
 
+// True while any BLKX stage, execution, wait-key, or stream session is active (blocks firmware OTA).
+bool     gdBlkxC6IsBusyForOta();
+
 // OR into GunkHelloInfoRsp::cap_flags / GunkDongTelemetryRsp::hb_flags.
 uint32_t gdBlkxC6CapFlags();
 uint8_t  gdBlkxC6HbFlags();

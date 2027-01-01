@@ -53,6 +53,7 @@
 #include "gunkdong_powerloss.h"
 #include "gunkdong_autonomous.h"
 #include "gd_blkx_c6.h"
+#include "gunkdong_fw_ota.h"
 
 namespace {
 
@@ -666,6 +667,7 @@ void setup() {
   blkx_hal.vbatMv       = hal_blkx_vbat_mv;
   blkx_hal.twaiRxMissed = gunkdong_twai_get_rx_missed;
   gdBlkxC6Begin(blkx_hal, 41248U);
+  gunkdong_fw_ota_mark_boot_valid();
 
   s_was_usb_connected = Serial.isConnected();
   sync_mode_to_subsystems();
@@ -724,6 +726,7 @@ void loop() {
     switch_usb_protocol(PROTO_IDLE_DETECT);
   } else if (s_usb_proto == PROTO_COBS_NATIVE && !gunkdong_powerloss_is_armed() &&
              !gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS) &&
+             !gunkdong_fw_ota_is_active() &&
              s_last_usb_rx_ms != 0U &&
              (uint32_t)(millis() - s_last_usb_rx_ms) > 5000UL) {
     s_was_usb_connected = false;
@@ -762,6 +765,7 @@ void loop() {
   gunkdong_vehicle_service();
   gunkdong_powerloss_service();
   gunkdong_autonomous_service();
+  gunkdong_fw_ota_service();
   const bool bus_awake = gunkdong_vehicle_is_bus_awake() ||
                          gdBlkxC6OwnsBus(CAN_BUS_PBUS) || gdBlkxC6OwnsBus(CAN_BUS_IBUS);
   const bool usb_ascii_active = slcan_listening || elm_listening || ((s_last_usb_rx_ms != 0U) &&

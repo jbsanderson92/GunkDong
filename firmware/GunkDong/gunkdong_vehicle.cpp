@@ -91,7 +91,7 @@ bool wmi_is_non_saab(const char *v, char *out_make, size_t cap) {
   }
   if (strncmp(v, "W0L", 3) == 0 || strncmp(v, "1G", 2) == 0 ||
       strncmp(v, "2G", 2) == 0  || strncmp(v, "3G", 2) == 0) {
-    snprintf(out_make, cap, "UNSUPPORTED: GM/OPEL");
+    snprintf(out_make, cap, "UNSUPPORTED: EU-EPSILON");
     return true;
   }
   if (strncmp(v, "1FA", 3) == 0 || strncmp(v, "1FT", 3) == 0 ||
@@ -165,12 +165,13 @@ void classify_vehicle(uint32_t now_ms) {
     }
     if (strncmp(s_vin, "YSC", 3) == 0) {
       s_profile = VEH_SAAB_COUSIN;
-      snprintf(s_label, sizeof(s_label), "CADILLAC BLS (COUSIN)");
+      const uint16_t my = decode_vin_year(s_vin[9]);
+      snprintf(s_label, sizeof(s_label), my ? "9460 (%u)" : "9460 (06-10)", (unsigned)my);
       return;
     }
     if (strncmp(s_vin, "JF4", 3) == 0) {
       s_profile = VEH_SAAB_COUSIN;
-      snprintf(s_label, sizeof(s_label), "SAAB 9-2X (COUSIN)");
+      snprintf(s_label, sizeof(s_label), "9-2X / GGA");
       return;
     }
     if (strncmp(s_vin, "YS3", 3) == 0 || strncmp(s_vin, "YTN", 3) == 0) {
@@ -179,35 +180,35 @@ void classify_vehicle(uint32_t now_ms) {
       if (line == 'F') {
         if (my > 0U && my <= 2006U) {
           s_profile = VEH_SAAB_93_NG_03_06;
-          snprintf(s_label, sizeof(s_label), "SAAB 9-3 (%u)", (unsigned)my);
+          snprintf(s_label, sizeof(s_label), "9440 (%u)", (unsigned)my);
         } else if (my >= 2007U) {
           s_profile = VEH_SAAB_93_NG_07_14;
-          snprintf(s_label, sizeof(s_label), "SAAB 9-3 (%u)", (unsigned)my);
+          snprintf(s_label, sizeof(s_label), "9440 (%u)", (unsigned)my);
         } else {
           const bool has290 = (s_last_290_310_ms != 0U) && ((now_ms - s_last_290_310_ms) < 8000UL);
           s_profile = has290 ? VEH_SAAB_93_NG_03_06 : VEH_SAAB_93_NG_07_14;
-          snprintf(s_label, sizeof(s_label), has290 ? "SAAB 9-3 (03-06)" : "SAAB 9-3 (07-14)");
+          snprintf(s_label, sizeof(s_label), has290 ? "9440 (03-06)" : "9440 (07-14)");
         }
         return;
       }
       if (line == 'E') {
         s_profile = VEH_SAAB_95_OG;
-        snprintf(s_label, sizeof(s_label), my ? "SAAB 9-5 (%u)" : "SAAB 9-5 (98-10)", (unsigned)my);
+        snprintf(s_label, sizeof(s_label), my ? "9600 (%u)" : "9600 (98-10)", (unsigned)my);
         return;
       }
       if (line == 'D') {
         s_profile = VEH_SAAB_93_OG_900;
-        snprintf(s_label, sizeof(s_label), "SAAB 9-3/900 OG");
+        snprintf(s_label, sizeof(s_label), "9400 / NG900");
         return;
       }
       if (line == 'G') {
         s_profile = VEH_SAAB_95_NG;
-        snprintf(s_label, sizeof(s_label), "SAAB 9-5 NG");
+        snprintf(s_label, sizeof(s_label), "9650 (10-12)");
         return;
       }
       if (line == 'C') {
         s_profile = VEH_SAAB_9000;
-        snprintf(s_label, sizeof(s_label), "SAAB 9000");
+        snprintf(s_label, sizeof(s_label), "9000 (94-98)");
         return;
       }
     }
@@ -222,10 +223,10 @@ void classify_vehicle(uint32_t now_ms) {
     const bool hasFace07  = (s_last_facelift_ibus_ms != 0U) && ((now_ms - s_last_facelift_ibus_ms) < 8000UL);
     if (hasFace07 && !hasIcm0306) {
       s_profile = VEH_SAAB_93_NG_07_14;
-      snprintf(s_label, sizeof(s_label), "SAAB 9-3 (07-14)");
+      snprintf(s_label, sizeof(s_label), "9440 (07-14)");
     } else {
       s_profile = VEH_SAAB_93_NG_03_06;
-      snprintf(s_label, sizeof(s_label), "SAAB 9-3 (03-06)");
+      snprintf(s_label, sizeof(s_label), "9440 (03-06)");
     }
     return;
   }
@@ -235,7 +236,7 @@ void classify_vehicle(uint32_t now_ms) {
   if (seenT7) {
     const bool seen95Cluster = (s_last_t7_3b0_ms != 0U && (now_ms - s_last_t7_3b0_ms) < 8000UL);
     s_profile = seen95Cluster ? VEH_SAAB_95_OG : VEH_SAAB_93_OG_900;
-    snprintf(s_label, sizeof(s_label), seen95Cluster ? "SAAB 9-5 (T7)" : "SAAB 9-3 OG (T7)");
+    snprintf(s_label, sizeof(s_label), seen95Cluster ? "9600 (T7)" : "9400 (T7)");
     return;
   }
 
@@ -432,7 +433,7 @@ void gunkdong_vehicle_on_kline_rx(uint8_t obd_pin, const uint8_t *data, size_t l
   s_last_any_rx_ms = (now_ms == 0U) ? 1U : now_ms;
   if (s_profile == VEH_DISCONNECTED) {
     s_profile = (obd_pin == 8U) ? VEH_SAAB_95_OG : VEH_SAAB_93_OG_900;
-    snprintf(s_label, sizeof(s_label), (obd_pin == 8U) ? "SAAB K2 (PIN 8)" : "SAAB K1 (PIN 7)");
+    snprintf(s_label, sizeof(s_label), (obd_pin == 8U) ? "K-LINE 2 (PIN 8)" : "K-LINE 1 (PIN 7)");
   }
 }
 

@@ -6,6 +6,7 @@
 #include "gunkdong_proto_cobs.h"
 #include "gd_blkx_c6.h"
 #include "gunkdong_blkx_proto.h"
+#include "gunkdong_fw_ota.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include "gunkdong_pins.h"
@@ -276,7 +277,11 @@ void fill_full_heartbeat(GunkDongTelemetryRsp &t) {
 //   3. 0xFFF0 ELM327 phone lock: while a phone is attached only passive read-only commands pass.
 bool ble_sink_admit(const GunkCobsHdr &hdr, const uint8_t *payload) {
   if (s_active_sink != GD_COBS_SINK_BLE) {
-    if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReq)) {
+    if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReqV2)) {
+      GdHelloAuthReqV2 auth2;
+      memcpy(&auth2, payload, sizeof(auth2));
+      gunkdong_ble_cobs_try_suite_auth(auth2.host_bind_id, auth2.suite_magic);
+    } else if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReq)) {
       GdHelloAuthReq auth;
       memcpy(&auth, payload, sizeof(auth));
       gunkdong_ble_cobs_try_auth(auth.host_bind_id);
@@ -284,7 +289,11 @@ bool ble_sink_admit(const GunkCobsHdr &hdr, const uint8_t *payload) {
     return true;   // wired USB-C always trusted (and can always clear / rebind)
   }
 
-  if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReq)) {
+  if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReqV2)) {
+    GdHelloAuthReqV2 auth2;
+    memcpy(&auth2, payload, sizeof(auth2));
+    gunkdong_ble_cobs_try_suite_auth(auth2.host_bind_id, auth2.suite_magic);
+  } else if (hdr.cmd == GD_CMD_HELLO_INFO && hdr.payload_len >= sizeof(GdHelloAuthReq)) {
     GdHelloAuthReq auth;
     memcpy(&auth, payload, sizeof(auth));
     gunkdong_ble_cobs_try_auth(auth.host_bind_id);
@@ -319,6 +328,8 @@ bool ble_sink_admit(const GunkCobsHdr &hdr, const uint8_t *payload) {
         case GD_CMD_AUTO_GET_CFG:
         case GD_CMD_VBAT_GET_CAL:
         case GD_CMD_BLKX_HELLO:
+        case GD_CMD_CLUSTER_HUD_GET:
+        case GD_CMD_FW_OTA_QUERY:
           break;
         default:
           send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY, GD_DETAIL_ELM_PHONE_LOCK);
@@ -335,6 +346,9 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
     return;
   }
   if (gdBlkxC6OnHostFrame(hdr.cmd, hdr.seq, payload, hdr.payload_len)) {
+    return;
+  }
+  if (gunkdong_fw_ota_handle_cmd(hdr.cmd, hdr.seq, payload, hdr.payload_len, gunkdong_cobs_send_packet)) {
     return;
   }
 
@@ -380,6 +394,7 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       if (gunkdong_kline_is_populated(8U, false)) caps |= GD_CAP_KLINE8_POP;
       if (adc_pop) caps |= GD_CAP_VBAT_ADC_POP;
       if (gunkdong_is_official()) caps |= GD_CAP_OFFICIAL_HW;
+      if (gunkdong_fw_ota_has_dual_slots()) caps |= GD_CAP_DUAL_OTA_C6;
       info.cap_flags = caps;
 
       info.attest_tier = gunkdong_is_official() ? 1U : 0U;
@@ -1012,6 +1027,293 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       break;
     }
 
+    // ---- v3.0 Sub-250ms Two-Stage Fast Car Scan & DID 0xF8 Manifest ---------
+    case GD_CMD_FAST_CAR_SCAN: {
+      GdFastCarScanReq req = {};
+      if (hdr.payload_len >= sizeof(GdFastCarScanReq) && payload != nullptr) {
+        memcpy(&req, payload, sizeof(req));
+      }
+      GdFastCarScanRsp rsp = {};
+      bool adc_pop = false;
+      rsp.vbat_mv = gunkdong_read_vbat_mv(&adc_pop);
+
+      if (gdBlkxC6OwnsBus(CAN_BUS_PBUS) || gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
+        rsp.status = GD_STATUS_ERR_BUSY;
+        send_cobs_packet(GD_RSP_FAST_CAR_SCAN, hdr.seq, &rsp, sizeof(rsp));
+        break;
+      }
+      if (!is_obd_car_power_ok()) {
+        rsp.status = GD_STATUS_ERR_TIMEOUT;
+        send_cobs_packet(GD_RSP_FAST_CAR_SCAN, hdr.seq, &rsp, sizeof(rsp));
+        break;
+      }
+
+      const bool prev_diag_lock  = gunkdong_autonomous_is_diag_locked();
+      const bool prev_flash_safe = gunkdong_autonomous_is_flash_safe();
+      gunkdong_autonomous_set_handheld_lock(true, prev_flash_safe);
+      gunkdong_twai_set_host_active(true);
+
+      const IsotpConfig saved_isotp = gunkdong_isotp_get_config();
+      if (!gunkdong_twai_is_enabled(CAN_BUS_PBUS) || gunkdong_twai_is_listen_only(CAN_BUS_PBUS)) {
+        (void)gunkdong_twai_reconfig(CAN_BUS_PBUS, PBUS_DEFAULT_BITRATE, false, true);
+      }
+
+      auto parse_pn_pay = [](const uint8_t *pay, uint16_t len) -> uint32_t {
+        if (!pay || len < 4U) return 0UL;
+        bool pr = (len >= 6U);
+        for (uint16_t i = 0U; pr && i < len; ++i) {
+          if (pay[i] != 0U && (pay[i] < 0x20U || pay[i] > 0x7EU)) pr = false;
+        }
+        if (pr) {
+          for (uint16_t i = 0U; i < len; ++i) {
+            if (pay[i] >= '0' && pay[i] <= '9') {
+              uint64_t v = 0ULL;
+              uint8_t dg = 0U;
+              while (i < len && pay[i] >= '0' && pay[i] <= '9') {
+                v = v * 10ULL + (uint64_t)(pay[i] - '0');
+                if (v > 0xFFFFFFFFULL) { dg = 0U; break; }
+                ++dg; ++i;
+              }
+              if (dg >= 6U) return (uint32_t)v;
+            }
+          }
+        }
+        const uint32_t be = ((uint32_t)pay[0] << 24) | ((uint32_t)pay[1] << 16) |
+                            ((uint32_t)pay[2] << 8)  | (uint32_t)pay[3];
+        return (be >= 1000000UL && be <= 99999999UL) ? be : 0UL;
+      };
+
+      auto decode_my = [](const char *v17) -> uint16_t {
+        char c = v17[9];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if (c >= '1' && c <= '9') return (uint16_t)(2000U + (uint16_t)(c - '0'));
+        if (c >= 'A' && c <= 'H') return (uint16_t)(2010U + (uint16_t)(c - 'A'));
+        return 0U;
+      };
+
+      auto fast_1a = [](uint8_t bus, uint16_t tx_id, uint16_t rx_id, uint8_t did,
+                        uint8_t *out_pay, uint16_t max_pay, uint16_t &out_len, uint32_t timeout_us) -> bool {
+        out_len = 0U;
+        IsotpConfig ic = {};
+        ic.enabled        = true;
+        ic.bus            = bus;
+        ic.is_ext         = false;
+        ic.tx_id          = tx_id;
+        ic.rx_id          = rx_id;
+        ic.rx_mask        = 0x7FFU;
+        ic.pad_enable     = true;
+        ic.pad_byte       = 0x00U;
+        ic.fc_bs          = 0U;
+        ic.fc_stmin       = 0U;
+        ic.stmin_floor_us = (bus == CAN_BUS_PBUS) ? ISOTP_PBUS_DEFAULT_FLOOR_US : ISOTP_IBUS_DEFAULT_FLOOR_US;
+        gunkdong_isotp_configure(ic);
+
+        const uint8_t req_pdu[2] = { 0x1AU, did };
+        if (!gunkdong_isotp_start_tx(req_pdu, 2U)) {
+          return false;
+        }
+        const int64_t deadline = esp_timer_get_time() + (int64_t)timeout_us;
+        while (esp_timer_get_time() < deadline) {
+          GunkCanMsg msg;
+          while (gunkdong_twai_rx_pop(msg)) {
+            gunkdong_vehicle_on_can_rx(msg);
+            (void)gunkdong_isotp_on_can_rx(msg);
+          }
+          gunkdong_isotp_service();
+          IsotpRxPdu *rxp = nullptr;
+          if (gunkdong_isotp_pop_rx(rxp) && rxp != nullptr) {
+            bool ok = false;
+            if (rxp->len >= 3U && rxp->data[0] == 0x5AU && rxp->data[1] == did) {
+              const uint16_t plen = (uint16_t)(rxp->len - 2U);
+              out_len = (plen <= max_pay) ? plen : max_pay;
+              if (out_pay && out_len > 0U) memcpy(out_pay, &rxp->data[2], out_len);
+              ok = true;
+            } else if (rxp->len >= 3U && rxp->data[0] == 0x7FU && rxp->data[1] == 0x1AU) {
+              gunkdong_isotp_release_rx();
+              return false;
+            }
+            gunkdong_isotp_release_rx();
+            if (ok) return true;
+          }
+          delayMicroseconds(120U);
+        }
+        gunkdong_isotp_abort_tx_clean();
+        return false;
+      };
+
+      // Stage 1: Tight P-Bus 03_CIM burst (<25 ms on 500 kbps P-Bus)
+      const int64_t t_s1 = esp_timer_get_time();
+      uint8_t dbuf[48] = {};
+      uint16_t dlen = 0U;
+
+      if (fast_1a(CAN_BUS_PBUS, 0x245U, 0x645U, 0x90U, dbuf, sizeof(dbuf), dlen, 18000UL) && dlen >= 17U) {
+        rsp.cim_online = 1U;
+        for (uint8_t i = 0U; i < 17U; ++i) {
+          const char c = (char)dbuf[i];
+          rsp.vin[i] = ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ? c : 'X';
+        }
+        rsp.vin[17]    = '\0';
+        rsp.model_year = decode_my(rsp.vin);
+        if (strncmp(rsp.vin, "YSC", 3) == 0 || strncmp(rsp.vin, "1G6B", 4) == 0) {
+          rsp.platform_code = 2U; // 9460 Cadillac BLS
+        } else if (strncmp(rsp.vin, "YS3", 3) == 0) {
+          rsp.platform_code = 1U; // 9440 Saab 9-3NG
+        }
+      }
+      if (fast_1a(CAN_BUS_PBUS, 0x245U, 0x645U, 0xCBU, dbuf, sizeof(dbuf), dlen, 12000UL)) {
+        rsp.cim_online                  = 1U;
+        rsp.mods[GD_FMOD_CIM].hw_pn     = parse_pn_pay(dbuf, dlen);
+      }
+      if (fast_1a(CAN_BUS_PBUS, 0x245U, 0x645U, 0xC1U, dbuf, sizeof(dbuf), dlen, 12000UL)) {
+        rsp.cim_online                  = 1U;
+        rsp.mods[GD_FMOD_CIM].sw_pn     = parse_pn_pay(dbuf, dlen);
+      }
+      if (fast_1a(CAN_BUS_PBUS, 0x245U, 0x645U, 0x45U, dbuf, sizeof(dbuf), dlen, 10000UL)) {
+        rsp.cim_online = 1U;
+        for (uint16_t i = 0U; i < dlen; ++i) {
+          if (dbuf[i] != 0U) { rsp.ign_on = 1U; rsp.key_valid = 1U; break; }
+        }
+      }
+      if (fast_1a(CAN_BUS_PBUS, 0x245U, 0x645U, 0x10U, dbuf, sizeof(dbuf), dlen, 10000UL) && dlen >= 1U) {
+        rsp.cim_online = 1U;
+        if ((dbuf[0] & 0x01U) != 0U || (dlen >= 2U && (dbuf[1] & 0x0FU) != 0U)) rsp.ign_on = 1U;
+      }
+      if (rsp.cim_online != 0U) {
+        rsp.status                   = GD_STATUS_OK;
+        rsp.live_online_mask16      |= (1U << GD_FMOD_CIM);
+        rsp.mods[GD_FMOD_CIM].flags |= GD_FMOD_FLG_ONLINE;
+
+        const uint32_t sw = rsp.mods[GD_FMOD_CIM].sw_pn;
+        const uint32_t hw = rsp.mods[GD_FMOD_CIM].hw_pn;
+        if (sw == 12821667UL || hw == 12821667UL) {
+          rsp.cim_era = 3U;
+        } else if (rsp.model_year >= 2003U && rsp.model_year <= 2005U) {
+          rsp.cim_era = 1U;
+        } else if (sw == 12805099UL || sw == 12804200UL || sw == 12805566UL) {
+          rsp.cim_era = 1U;
+        } else if (hw != 0UL || sw != 0UL) {
+          rsp.cim_era = 2U;
+        }
+
+        if (fast_1a(CAN_BUS_PBUS, 0x245U, 0x645U, 0xF7U, dbuf, sizeof(dbuf), dlen, 12000UL) &&
+            dlen >= 16U && dbuf[0] == 'G' && dbuf[1] == 'K') {
+          memcpy(rsp.cim_opt_f7, dbuf, 16U);
+          rsp.live_gunked_mask16             |= (1U << GD_FMOD_CIM);
+          rsp.mods[GD_FMOD_CIM].flags        |= (GD_FMOD_FLG_GUNKED | GD_FMOD_FLG_F7_VALID);
+          rsp.mods[GD_FMOD_CIM].rev_and_opts  = (uint8_t)((3U << 5U) | ((dbuf[15] ^ dbuf[4] ^ dbuf[14]) & 0x1FU));
+        }
+        if (fast_1a(CAN_BUS_PBUS, 0x245U, 0x645U, 0xF8U, dbuf, sizeof(dbuf), dlen, 12000UL) &&
+            dlen >= 24U && dbuf[0] == 'K' && dbuf[1] == 'G' && dbuf[2] == 1U) {
+          const uint16_t stored_crc = (uint16_t)dbuf[22] | ((uint16_t)dbuf[23] << 8);
+          if (stored_crc == gunkdong_crc16_ccitt(dbuf, 22U)) {
+            memcpy(rsp.cim_reg_f8, dbuf, 24U);
+            rsp.f8_valid = 1U;
+          }
+        }
+      } else {
+        rsp.status = GD_STATUS_ERR_TIMEOUT;
+      }
+      rsp.stage1_us = (uint32_t)(esp_timer_get_time() - t_s1);
+
+      // Stage 2: Pipelined P+I-Bus Live Verification (~150-200 ms)
+      if (rsp.cim_online != 0U && (req.flags & GD_FAST_SCAN_STAGE1_ONLY) == 0U) {
+        const int64_t t_s2 = esp_timer_get_time();
+        GunkDongTelemetryRsp tel = {};
+        gunkdong_vehicle_fill_telemetry(tel);
+
+        if (!gunkdong_twai_is_enabled(CAN_BUS_IBUS) || gunkdong_twai_is_listen_only(CAN_BUS_IBUS)) {
+          (void)gunkdong_twai_reconfig(CAN_BUS_IBUS, IBUS_NORMAL_BITRATE, false, true);
+        }
+        if (!tel.ibus_active || (req.flags & GD_FAST_SCAN_FORCE_HVWU) != 0U) {
+          gunkdong_swcan_hvwu_pulse(5U, 95U, 0x100U);
+        } else if (gunkdong_swcan_get_mode() != SWCAN_MODE_NORMAL_33K) {
+          gunkdong_swcan_set_mode(SWCAN_MODE_NORMAL_33K, false);
+        }
+
+        struct FastSlotDef {
+          uint8_t  idx;
+          uint8_t  bus;
+          uint16_t tx1;
+          uint16_t rx1;
+          uint16_t tx2;
+          uint16_t rx2;
+          uint32_t to_us;
+        };
+        static const FastSlotDef kFastSlots[9] = {
+          { GD_FMOD_ECM, CAN_BUS_PBUS, 0x7E0U, 0x7E8U, 0U,     0U,     14000UL },
+          { GD_FMOD_TCM, CAN_BUS_PBUS, 0x7E1U, 0x7E9U, 0U,     0U,     14000UL },
+          { GD_FMOD_UEC, CAN_BUS_IBUS, 0x24FU, 0x64FU, 0U,     0U,     26000UL },
+          { GD_FMOD_REC, CAN_BUS_IBUS, 0x249U, 0x649U, 0U,     0U,     26000UL },
+          { GD_FMOD_ACC, CAN_BUS_IBUS, 0x245U, 0x645U, 0U,     0U,     26000UL },
+          { GD_FMOD_BCM, CAN_BUS_IBUS, 0x242U, 0x642U, 0x241U, 0x641U, 24000UL },
+          { GD_FMOD_MIU, CAN_BUS_IBUS, 0x246U, 0x646U, 0x247U, 0x647U, 24000UL },
+          { GD_FMOD_DDM, CAN_BUS_IBUS, 0x243U, 0x643U, 0U,     0U,     22000UL },
+          { GD_FMOD_PDM, CAN_BUS_IBUS, 0x248U, 0x648U, 0U,     0U,     22000UL },
+        };
+
+        for (uint8_t s = 0U; s < 9U; ++s) {
+          const FastSlotDef &fs = kFastSlots[s];
+          uint16_t utx = fs.tx1;
+          uint16_t urx = fs.rx1;
+          bool on = false;
+          if (fast_1a(fs.bus, utx, urx, 0xCBU, dbuf, sizeof(dbuf), dlen, fs.to_us)) {
+            on = true;
+            rsp.mods[fs.idx].hw_pn = parse_pn_pay(dbuf, dlen);
+          } else if (fs.tx2 != 0U && fast_1a(fs.bus, fs.tx2, fs.rx2, 0xCBU, dbuf, sizeof(dbuf), dlen, fs.to_us)) {
+            utx = fs.tx2;
+            urx = fs.rx2;
+            on  = true;
+            rsp.mods[fs.idx].hw_pn = parse_pn_pay(dbuf, dlen);
+          }
+          if (!on) continue;
+
+          if (fast_1a(fs.bus, utx, urx, 0xC1U, dbuf, sizeof(dbuf), dlen, fs.to_us)) {
+            rsp.mods[fs.idx].sw_pn = parse_pn_pay(dbuf, dlen);
+          }
+          rsp.live_online_mask16 |= (uint16_t)(1U << fs.idx);
+          rsp.mods[fs.idx].flags |= GD_FMOD_FLG_ONLINE;
+
+          if (fast_1a(fs.bus, utx, urx, 0xF7U, dbuf, sizeof(dbuf), dlen, fs.to_us) &&
+              dlen >= 16U && dbuf[0] == 'G' && dbuf[1] == 'K') {
+            rsp.live_gunked_mask16            |= (uint16_t)(1U << fs.idx);
+            rsp.mods[fs.idx].flags            |= (GD_FMOD_FLG_GUNKED | GD_FMOD_FLG_F7_VALID);
+            rsp.mods[fs.idx].rev_and_opts      = (uint8_t)((3U << 5U) | ((dbuf[15] ^ dbuf[4] ^ dbuf[14]) & 0x1FU));
+          }
+        }
+        rsp.stage2_ran = 1U;
+        rsp.stage2_us  = (uint32_t)(esp_timer_get_time() - t_s2);
+      }
+
+      gunkdong_isotp_configure(saved_isotp);
+      gunkdong_autonomous_set_handheld_lock(prev_diag_lock, prev_flash_safe);
+      send_cobs_packet(GD_RSP_FAST_CAR_SCAN, hdr.seq, &rsp, sizeof(rsp));
+      break;
+    }
+
+    // ---- v3.0 Facelift (2007-2011 9440 & 9460) SW-CAN Cluster Info HUD ------
+    case GD_CMD_CLUSTER_HUD_GET: {
+      GdClusterHudCfg out{};
+      gunkdong_cluster_hud_get_cfg(out);
+      send_cobs_packet(GD_RSP_CLUSTER_HUD_CFG, hdr.seq, &out, sizeof(out));
+      break;
+    }
+
+    case GD_CMD_CLUSTER_HUD_CFG: {
+      if (hdr.payload_len < 4U || payload == nullptr) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
+        break;
+      }
+      GdClusterHudCfg cfg{};
+      gunkdong_cluster_hud_get_cfg(cfg);
+      const size_t n = (hdr.payload_len < sizeof(cfg)) ? hdr.payload_len : sizeof(cfg);
+      memcpy(&cfg, payload, n);
+      (void)gunkdong_cluster_hud_set_cfg(cfg, true);
+      GdClusterHudCfg out{};
+      gunkdong_cluster_hud_get_cfg(out);
+      send_cobs_packet(GD_RSP_CLUSTER_HUD_CFG, hdr.seq, &out, sizeof(out));
+      break;
+    }
+
     default:
       send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
       break;
@@ -1233,6 +1535,7 @@ void gunkdong_cobs_service() {
     pump_usb_tx_q_locked();
     xSemaphoreGive(s_cobs_tx_mtx);
   }
+  gunkdong_fw_ota_service();
   if (!gdBlkxC6OwnsBus(CAN_BUS_PBUS) && !gdBlkxC6OwnsBus(CAN_BUS_IBUS)) {
     gunkdong_isotp_service();
   }
