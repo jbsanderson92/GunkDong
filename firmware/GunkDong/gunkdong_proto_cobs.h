@@ -21,6 +21,7 @@ void gunkdong_cobs_clear_ble_rx();
 void gunkdong_cobs_disable_raw_stream();
 uint32_t gunkdong_cobs_get_raw_drop_count();
 void gunkdong_cobs_reset_raw_drop_count();
+void gunkdong_cobs_reset_pik_state();
 
 // Feed one raw USB byte into the 0x00-delimited COBS frame receiver.
 // Returns true if a hot-escape "\rATZ\r" to ELM327 mode was detected.

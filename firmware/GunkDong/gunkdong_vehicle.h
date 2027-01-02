@@ -26,3 +26,4 @@ bool              gunkdong_vehicle_is_verified_saab_9440();
 int16_t           gunkdong_read_mcu_temp_c10();
 
 void              gunkdong_vehicle_fill_telemetry(GunkDongTelemetryRsp &out_rsp);
+void              gunkdong_vehicle_reset_bus_activity();

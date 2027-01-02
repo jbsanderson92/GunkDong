@@ -87,6 +87,7 @@ static volatile bool     s_vbat_adc_pop     = false;
 static uint32_t          s_vbat_cache_ms    = 0U;
 static volatile uint32_t s_can_rx_cnt[CAN_BUS_COUNT] = {0UL, 0UL};
 static volatile uint32_t s_can_tx_cnt[CAN_BUS_COUNT] = {0UL, 0UL};
+static volatile uint32_t s_hvwu_pulse_cnt  = 0UL;
 static volatile bool     s_hil_storm_mode   = false;
 static GdTwaiHilVirtualTxHook s_hil_tx_hook = nullptr;
 
@@ -397,6 +398,9 @@ void apply_swcan_pins(SwcanMode mode) {
   //   1 (83.333k HS) : M0=1, M1=0
   //   2 (12V HVWU)   : M0=0, M1=1
   //   3 (33.333k Nrm): M0=1, M1=1
+  if (mode == SWCAN_MODE_HVWU_12V) {
+    __atomic_fetch_add(&s_hvwu_pulse_cnt, 1UL, __ATOMIC_RELAXED);
+  }
   const int m0 = (mode == SWCAN_MODE_HS_83K || mode == SWCAN_MODE_NORMAL_33K) ? HIGH : LOW;
   const int m1 = (mode == SWCAN_MODE_HVWU_12V || mode == SWCAN_MODE_NORMAL_33K) ? HIGH : LOW;
   digitalWrite(PIN_SWCAN_M0, m0);
@@ -981,7 +985,12 @@ SwcanMode gunkdong_swcan_get_mode() {
   return s_swcan_mode;
 }
 
+uint32_t gunkdong_swcan_get_hvwu_pulse_count() {
+  return __atomic_load_n(&s_hvwu_pulse_cnt, __ATOMIC_RELAXED);
+}
+
 bool gunkdong_swcan_hvwu_pulse(uint32_t wake_id, uint16_t pulse_ms, uint16_t settle_ms) {
+  __atomic_fetch_add(&s_hvwu_pulse_cnt, 1UL, __ATOMIC_RELAXED);
   if (s_hil_storm_mode) {
     // HIL CAN-storm synthetic mode: ZERO external TWAI / HVWU hardware TX!
     return true;
@@ -999,7 +1008,10 @@ bool gunkdong_swcan_hvwu_pulse(uint32_t wake_id, uint16_t pulse_ms, uint16_t set
   }
 
   gunkdong_led_set_hvwu(true);
-  apply_swcan_pins(SWCAN_MODE_HVWU_12V); // M0=0, M1=1 -> ~12V SW-CAN wave drive
+  // Counted once at gunkdong_swcan_hvwu_pulse entry; apply M0=0, M1=1 directly without double-counting
+  s_swcan_mode = SWCAN_MODE_HVWU_12V;
+  digitalWrite(PIN_SWCAN_M0, LOW);
+  digitalWrite(PIN_SWCAN_M1, HIGH);
   delayMicroseconds(300);
 
   const uint8_t wake_payload[8] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
@@ -1130,6 +1142,7 @@ void gunkdong_twai_reset_bus_counters() {
     __atomic_store_n(&s_can_rx_cnt[b], 0UL, __ATOMIC_RELAXED);
     __atomic_store_n(&s_can_tx_cnt[b], 0UL, __ATOMIC_RELAXED);
   }
+  __atomic_store_n(&s_hvwu_pulse_cnt, 0UL, __ATOMIC_RELAXED);
 }
 
 void gunkdong_twai_set_hil_storm_mode(bool active, GdTwaiHilVirtualTxHook tx_hook) {

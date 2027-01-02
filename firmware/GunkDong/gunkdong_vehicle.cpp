@@ -150,6 +150,9 @@ void classify_vehicle(uint32_t now_ms) {
     s_profile             = VEH_DISCONNECTED;
     s_first_traffic_ms    = 0U;
     s_total_frames_window = 0U;
+    s_ign060_word         = 0U;
+    s_rpm                 = 0U;
+    s_speed_kph10         = 0U;
     snprintf(s_label, sizeof(s_label), "DISCONNECTED");
     return;
   }
@@ -510,9 +513,10 @@ void gunkdong_vehicle_fill_telemetry(GunkDongTelemetryRsp &out_rsp) {
   out_rsp.k2_hw_present  = gunkdong_kline_is_populated(8U, false) ? 1U : 0U;
   out_rsp.pbus_err_flags = gunkdong_twai_get_error_flags(CAN_BUS_PBUS);
   out_rsp.ibus_err_flags = gunkdong_twai_get_error_flags(CAN_BUS_IBUS);
-  out_rsp.ign060_word  = s_ign060_word;
-  out_rsp.rpm          = s_rpm;
-  out_rsp.speed_kph10  = s_speed_kph10;
+  const bool any_bus_live = (out_rsp.pbus_active != 0U) || (out_rsp.ibus_active != 0U);
+  out_rsp.ign060_word  = (out_rsp.ibus_active != 0U) ? s_ign060_word : 0U;
+  out_rsp.rpm          = any_bus_live ? s_rpm : 0U;
+  out_rsp.speed_kph10  = any_bus_live ? s_speed_kph10 : 0U;
   out_rsp.coolant_c    = s_coolant_c;
   out_rsp.ambient_c    = s_ambient_c;
   out_rsp.fuel_pct     = s_fuel_pct;
@@ -521,4 +525,15 @@ void gunkdong_vehicle_fill_telemetry(GunkDongTelemetryRsp &out_rsp) {
   memcpy(out_rsp.bulb380, s_bulb380, 8U);
   memset(out_rsp.snooped_vin, 0, sizeof(out_rsp.snooped_vin));
   strncpy(out_rsp.snooped_vin, s_vin, sizeof(out_rsp.snooped_vin) - 1U);
+}
+
+void gunkdong_vehicle_reset_bus_activity() {
+  s_last_pbus_rx_ms = 0U;
+  s_last_ibus_rx_ms = 0U;
+  s_last_060_ms     = 0U;
+  s_last_211_ms     = 0U;
+  s_last_320_ms     = 0U;
+  s_ign060_word     = 0U;
+  s_rpm             = 0U;
+  s_speed_kph10     = 0U;
 }

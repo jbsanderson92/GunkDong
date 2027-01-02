@@ -742,12 +742,17 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
         break;
       }
+      GunkKlineCfgReq req;
+      memcpy(&req, payload, sizeof(req));
+      if (req.obd_pin == 0U) {
+        gunkdong_kline_close();
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK, 0U);
+        break;
+      }
       if (!is_obd_car_power_ok()) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_TIMEOUT);
         break;
       }
-      GunkKlineCfgReq req;
-      memcpy(&req, payload, sizeof(req));
       const uint32_t baud = (req.baud != 0) ? req.baud : 10400UL;
       const uint16_t p4 = (req.p4_us != 0 || req.echo_strip == 0) ? req.p4_us : 5000U;
       const KlineStatus ks = gunkdong_kline_select_pin(req.obd_pin, baud, p4, req.echo_strip != 0, false);
@@ -1532,6 +1537,18 @@ void gunkdong_cobs_reset_raw_drop_count() {
   s_raw_drops_since_flush = 0UL;
 }
 
+void gunkdong_cobs_reset_pik_state() {
+  s_pbus_alive_ms = 0U;
+  s_ibus_alive_ms = 0U;
+  s_last_pik_prx  = gunkdong_twai_get_rx_count(CAN_BUS_PBUS);
+  s_last_pik_irx  = gunkdong_twai_get_rx_count(CAN_BUS_IBUS);
+  s_last_pik_ptx  = gunkdong_twai_get_tx_count(CAN_BUS_PBUS);
+  s_last_pik_itx  = gunkdong_twai_get_tx_count(CAN_BUS_IBUS);
+  s_last_pik_krx  = gunkdong_kline_get_rx_count();
+  s_last_pik_ktx  = gunkdong_kline_get_tx_count();
+  gunkdong_cobs_reset_raw_drop_count();
+}
+
 bool gunkdong_cobs_take_idle_handoff(uint8_t *out_replay, size_t *out_len, size_t cap) {
   if (!s_usb_idle_handoff) {
     return false;
@@ -1892,18 +1909,18 @@ void gunkdong_cobs_service() {
       const uint32_t ktx = gunkdong_kline_get_tx_count();
 
       uint8_t act = 0U;
-      if (prx != s_last_pik_prx) {
+      if (prx > s_last_pik_prx) {
         act |= GD_PIK_ACT_PBUS_RX;
         s_pbus_alive_ms = (now_hb_ms != 0U) ? now_hb_ms : 1U;
       }
-      if (irx != s_last_pik_irx) {
+      if (irx > s_last_pik_irx) {
         act |= GD_PIK_ACT_IBUS_RX;
         s_ibus_alive_ms = (now_hb_ms != 0U) ? now_hb_ms : 1U;
       }
-      if (krx != s_last_pik_krx) { act |= GD_PIK_ACT_KLINE_RX; }
-      if (ptx != s_last_pik_ptx) { act |= GD_PIK_ACT_PBUS_TX; }
-      if (itx != s_last_pik_itx) { act |= GD_PIK_ACT_IBUS_TX; }
-      if (ktx != s_last_pik_ktx) { act |= GD_PIK_ACT_KLINE_TX; }
+      if (krx > s_last_pik_krx) { act |= GD_PIK_ACT_KLINE_RX; }
+      if (ptx > s_last_pik_ptx) { act |= GD_PIK_ACT_PBUS_TX; }
+      if (itx > s_last_pik_itx) { act |= GD_PIK_ACT_IBUS_TX; }
+      if (ktx > s_last_pik_ktx) { act |= GD_PIK_ACT_KLINE_TX; }
       if (s_pbus_alive_ms != 0U && (uint32_t)(now_hb_ms - s_pbus_alive_ms) <= 1250UL) {
         act |= GD_PIK_ACT_PBUS_ALIVE;
       }

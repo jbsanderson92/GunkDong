@@ -447,13 +447,26 @@ bool try_handle_hiltest_ascii(const char *trim) {
   if (strncmp(arg, "can_storm_stat", 14) == 0) {
     const uint32_t cur_notifs = gunkdong_ble_get_cobs_notif_count();
     const uint32_t cur_drops  = gunkdong_cobs_get_raw_drop_count();
+    const uint32_t ptx        = gunkdong_twai_get_tx_count(CAN_BUS_PBUS);
+    const uint32_t itx        = gunkdong_twai_get_tx_count(CAN_BUS_IBUS);
+    const uint32_t ktx        = gunkdong_kline_get_tx_count();
+    const uint32_t hvwu       = gunkdong_swcan_get_hvwu_pulse_count();
+    GunkDongTelemetryRsp tel  = {};
+    gunkdong_vehicle_fill_telemetry(tel);
     Serial.printf("[HIL_CAN_STORM_STAT] active=%u fps=%lu injected=%lu virt_tx=%lu "
+                  "c6_can_tx=%lu c6_kline_tx=%lu c6_hvwu_pulses=%lu pbus_active=%u ibus_active=%u vbat_mv=%u "
                   "pbus_rx=%lu ibus_rx=%lu ble_notifs=%lu storm_notifs=%lu "
                   "raw_drops=%lu storm_drops=%lu stream_raw=%u ble_cobs=%u usb_claimed=%u\r\n",
                   s_hil_storm_active ? 1U : 0U,
                   (unsigned long)s_hil_storm_fps,
                   (unsigned long)s_hil_storm_injected,
                   (unsigned long)s_hil_storm_virt_tx_cnt,
+                  (unsigned long)(s_hil_storm_virt_tx_cnt + ptx + itx),
+                  (unsigned long)ktx,
+                  (unsigned long)hvwu,
+                  (unsigned)tel.pbus_active,
+                  (unsigned)tel.ibus_active,
+                  (unsigned)tel.vbat_mv,
                   (unsigned long)gunkdong_twai_get_rx_count(CAN_BUS_PBUS),
                   (unsigned long)gunkdong_twai_get_rx_count(CAN_BUS_IBUS),
                   (unsigned long)cur_notifs,
@@ -463,6 +476,37 @@ bool try_handle_hiltest_ascii(const char *trim) {
                   gunkdong_cobs_is_raw_streaming() ? 1U : 0U,
                   gunkdong_ble_is_cobs_connected() ? 1U : 0U,
                   s_usb_session_claimed ? 1U : 0U);
+    return true;
+  }
+
+  if (strncmp(arg, "parked_car", 10) == 0) {
+    unsigned long dur_ms = 25000UL;
+    (void)sscanf(arg + 10, "%lu", &dur_ms);
+    if (dur_ms == 0UL) {
+      stop_hil_can_storm();
+      Serial.println("[HIL_PARKED_CAR] stopped=1");
+      return true;
+    }
+    if (dur_ms > 180000UL) dur_ms = 180000UL;
+    const int64_t now_us    = esp_timer_get_time();
+    s_hil_storm_fps         = 0UL; // 0 FPS: VBAT=12.6V with pbus_active=0 & ibus_active=0!
+    s_hil_storm_end_us      = now_us + (int64_t)dur_ms * 1000LL;
+    s_hil_storm_last_us     = now_us;
+    s_hil_storm_accum       = 0ULL;
+    s_hil_storm_injected    = 0UL;
+    s_hil_storm_virt_tx_cnt = 0UL;
+    s_hil_storm_base_notifs = gunkdong_ble_get_cobs_notif_count();
+    s_hil_storm_base_drops  = gunkdong_cobs_get_raw_drop_count();
+    s_hil_vin_mf_pending    = false;
+    for (uint8_t i = 0U; i < 8U; ++i) { s_hil_reply_q[i].valid = false; }
+    gunkdong_twai_reset_bus_counters();
+    gunkdong_vehicle_reset_bus_activity();
+    gunkdong_cobs_reset_pik_state();
+    s_hil_storm_base_drops  = 0UL;
+    gunkdong_twai_set_hil_storm_mode(true, on_hil_storm_virtual_can_tx);
+    s_hil_storm_active      = true;
+    Serial.printf("[HIL_PARKED_CAR] started vbat_mv=12600 fps=0 ms=%lu pbus_active=0\r\n",
+                  (unsigned long)dur_ms);
     return true;
   }
 
@@ -499,6 +543,9 @@ bool try_handle_hiltest_ascii(const char *trim) {
   if (strncmp(arg, "sanitize", 8) == 0) {
     stop_hil_can_storm();
     gunkdong_cobs_disable_raw_stream();
+    gunkdong_twai_reset_bus_counters();
+    gunkdong_vehicle_reset_bus_activity();
+    gunkdong_cobs_reset_pik_state();
     Serial.printf("[HIL_SANITIZE] ok=1 storm=0 stream_raw=0 ble_cobs=%u\r\n",
                   gunkdong_ble_is_cobs_connected() ? 1U : 0U);
     return true;
@@ -526,6 +573,10 @@ void service_hil_can_storm() {
 
   if (now_us >= s_hil_storm_end_us) {
     stop_hil_can_storm();
+    return;
+  }
+  if (s_hil_storm_fps == 0UL) {
+    s_hil_storm_last_us = now_us;
     return;
   }
 

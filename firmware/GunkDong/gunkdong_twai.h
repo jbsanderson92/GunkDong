@@ -96,6 +96,7 @@ SwcanMode gunkdong_swcan_get_mode();
 bool      gunkdong_swcan_hvwu_pulse(uint32_t wake_id = 0x100,
                                     uint16_t pulse_ms = 5,
                                     uint16_t settle_ms = 150);
+uint32_t  gunkdong_swcan_get_hvwu_pulse_count();
 
 uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated = nullptr);
 uint16_t gunkdong_read_vbat_adc_only_mv(uint16_t *out_raw_adc_mv = nullptr);
