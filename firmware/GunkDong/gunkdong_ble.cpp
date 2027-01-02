@@ -105,6 +105,8 @@ uint32_t           s_last_bus_awake_ms      = 0U;
 bool               s_parked_ble_asleep      = false;
 volatile bool      s_elm_reset_needed       = false;
 volatile uint16_t  s_pending_disc_handle    = NO_CONN;
+volatile bool      s_raw_disable_pending    = false;
+volatile bool      s_ble_rx_clear_pending   = false;
 
 volatile uint32_t  s_last_elm_rx_write_ms   = 0U;
 volatile uint32_t  s_last_elm_tx_chunk_ms   = 0U;
@@ -475,6 +477,15 @@ BLECharacteristic *elm_notify_target_for(BLECharacteristic *pChr) {
 
 void stop_advertising_if_needed();
 
+void service_pending_cobs_resets() {
+  if (__atomic_exchange_n(&s_ble_rx_clear_pending, false, __ATOMIC_ACQ_REL)) {
+    gunkdong_cobs_clear_ble_rx();
+  }
+  if (__atomic_exchange_n(&s_raw_disable_pending, false, __ATOMIC_ACQ_REL)) {
+    gunkdong_cobs_disable_raw_stream();
+  }
+}
+
 void on_peer_connected(uint16_t handle) {
   stop_advertising_if_needed();
   if (s_usb_cobs_open ||
@@ -507,8 +518,8 @@ void on_peer_connected(uint16_t handle) {
   s_force_fresh_adv       = false;
   s_chr_elm_notify_active = s_chr_elm_fff1;
   portEXIT_CRITICAL(&s_state_mux);
-  gunkdong_cobs_clear_ble_rx();
-  gunkdong_cobs_disable_raw_stream();
+  __atomic_store_n(&s_ble_rx_clear_pending, true, __ATOMIC_RELEASE);
+  __atomic_store_n(&s_raw_disable_pending, true, __ATOMIC_RELEASE);
   clear_elm_tx_ring();
   refresh_caps_json();
 }
@@ -544,8 +555,8 @@ void on_peer_disconnected() {
   }
   portEXIT_CRITICAL(&s_state_mux);
 
-  gunkdong_cobs_clear_ble_rx();
-  gunkdong_cobs_disable_raw_stream();
+  __atomic_store_n(&s_ble_rx_clear_pending, true, __ATOMIC_RELEASE);
+  __atomic_store_n(&s_raw_disable_pending, true, __ATOMIC_RELEASE);
   gunkdong_fw_ota_on_link_drop((uint8_t)GD_COBS_SINK_BLE);
   clear_elm_tx_ring();
   if (was_cobs_up) {
@@ -1371,6 +1382,7 @@ void gunkdong_ble_force_disconnect() {
   if (had_peer) {
     on_peer_disconnected();
   }
+  service_pending_cobs_resets();
 }
 
 void gunkdong_ble_on_boot_button_tap() {
@@ -1450,6 +1462,7 @@ void gunkdong_ble_elm_write(const uint8_t *data, size_t len) {
 }
 
 void gunkdong_ble_service(bool bus_awake, bool usb_host_active) {
+  service_pending_cobs_resets();
   const uint32_t now_ms = millis();
   const uint32_t nz_now = nonzero_ms(now_ms);
   const bool link_up_pre = is_link_connected();
@@ -1525,6 +1538,7 @@ void gunkdong_ble_service(bool bus_awake, bool usb_host_active) {
   if (s_peer_connected && s_server != nullptr && s_server->getConnectedCount() == 0U &&
       s_conn_started_ms != 0U && (uint32_t)(now_ms - s_conn_started_ms) >= 600UL) {
     on_peer_disconnected();
+    service_pending_cobs_resets();
   }
 
   // 3. Delayed master BLE-off
@@ -1536,6 +1550,7 @@ void gunkdong_ble_service(bool bus_awake, bool usb_host_active) {
       s_server->disconnect(s_active_conn_handle);
     }
     on_peer_disconnected();
+    service_pending_cobs_resets();
   }
   if (!s_cfg.ble_enabled) {
     stop_advertising_if_needed();

@@ -108,7 +108,8 @@ bool ble_raw_whitelist_admits(const GunkCanMsg &msg) {
     }
     return false;
   }
-  if (is_diag_reply_can_id(msg.id, false)) {
+  if (is_diag_reply_can_id(msg.id, false) &&
+      (s_raw_filter_flags == 0U || (s_raw_filter_flags & GD_RAW_FLT_ALLOW_DIAG) != 0U)) {
     return true;
   }
   // Default 12-ID Saab 9-3 / 9440 core live-diag gauge whitelist over BLE

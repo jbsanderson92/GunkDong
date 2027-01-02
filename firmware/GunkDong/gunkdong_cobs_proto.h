@@ -825,7 +825,7 @@ static constexpr uint8_t GD_RAW_BATCH_MAX_FRAMES = 22U; // 2 + 22*20 = 442 B (< 
 
 static constexpr uint8_t GD_RAW_FLT_ENABLE_PBUS  = (1U << 0);
 static constexpr uint8_t GD_RAW_FLT_ENABLE_IBUS  = (1U << 1);
-static constexpr uint8_t GD_RAW_FLT_ALLOW_DIAG   = (1U << 2); // Always pass 0x540..0x5FF, 0x640..0x65F, 0x7E8..0x7EF
+static constexpr uint8_t GD_RAW_FLT_ALLOW_DIAG   = (1U << 2); // Always pass 0x540..0x5FF, 0x640..0x65F, 0x7E0..0x7EF
 static constexpr uint8_t GD_RAW_FLT_USE_EXPLICIT = (1U << 3); // Match ids[0..id_count-1] strictly
 
 struct GunkRawFilterCfgReq {
