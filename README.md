@@ -27,6 +27,8 @@
    - Dedicated NVS host slots (`bhid` for `GunkDiag` ESP32-P4 Handheld + `pcid` for `GunkDongleSuite_9440.exe` / `Gunk68K.exe` Windows WinRT BLE) allow zero-popup Windows Bluetooth LE connections while keeping your handheld's saved BLE 5.0 bond intact.
 4. **SD-Card-Free `2003–2011` (`9440` / `9460`) `.gpack` Stock Updates & Custom Upgrades + 3-Suite Split:**
    - Paired with **[`GunkDongleSuite_9440.exe`](https://github.com/jbsanderson92/GunkDongleStudio)** (`Gunk Dongle Suite — 9440 & 9460 Platform Edition`), standalone **[`Gunk68K.exe`](https://github.com/jbsanderson92/GunkDongleStudio)** (`68EC020 Diagnostic Card Emulator`), and **[`GunkDiag`](https://github.com/jbsanderson92/GunkDiag)** (`ESP32-P4` 3.5" Touchscreen Handheld), plus roadmap profiles for **`9400 & 9600 Dual-K-Line`** and **`EU-Epsilon & Gamma`** (*European platform testers wanted!*).
+5. **In-Car `1,500 FPS` BLE CAN-Storm Freeze Fix, Direct 4-Button Handheld Home Launcher & [`[EXPERIMENTAL] The Overly Uncomplicated-Complicated Saab 9-3NG Remote Starter Guide (SINGLE WIRE RELAY-TO-RELAY UEC MOD)`](docs/UEC_R5_REMOTE_START_WIRING_GUIDE.md):**
+   - Silence-by-default BLE raw streaming (`stream_raw = 0` on boot/connect/stage), compact `4 Hz` (`96 B/s`) `GD_EVT_PIK_HEARTBEAT`, `MTU >= 247` single-notification `16 Hz` `GD_EVT_RAW_CAN_BATCH` token-bucket coalescing (`0` drops across `1,500 FPS` P-Bus + I-Bus vehicle traffic), companion `GunkDiag` **Direct 4-Button Home Launcher**, and default-`OFF` (`2003–2006` `9440` Automatic only, zero cabin / untouched stock `ISM`) cooperative `03_CIM` + `04_UEC` parked remote start (`Fuse 24` + `Relay R5` + `15 A, >= 45 V Schottky, e.g. 15SQ045 / MBR1545 -> R11 Pin 86`).
 
 ---
 
@@ -68,6 +70,7 @@ You can build **GunkDong** yourself using the verified schematic, pinout tables,
 | **[`docs/FLASH_SAFETY_AND_CIM_REGISTRY.md`](docs/FLASH_SAFETY_AND_CIM_REGISTRY.md)** | 4 MB C6 Dual-OTA (`ota_0`/`ota_1`) + `1.25 MB` `blkx_stage` autonomous `+12 V` staged flashing, M16C Data-Flash **`DID 0xF8` Gunk Car Registry**, `< 250 ms` `READ CAR` swap-healing, and hard `0x250` SRS pyrotechnic interlock |
 | **[`docs/USER_AND_WIZARD_GUIDE.md`](docs/USER_AND_WIZARD_GUIDE.md)** | True Black AMOLED UI, Auto-VIN `[ READ CAR ]` lock & status pills, SD-card-free `.gpack` Stock Updates & Custom Upgrades, `Gunk68K` 1-Click Workspace Prep, Zero-Hex Key Wizards, CIM Engine Start, `Cluster Info HUD` & BLE/Wi-Fi OTA |
 | **[`docs/THREE_SUITE_ROADMAP.md`](docs/THREE_SUITE_ROADMAP.md)** | **`GunkDongleSuite_9440.exe`** (`9440` & `9460`), **`GunkDongleSuite_9400_9600.exe`** (`9400` & `9600` Dual-K-Line), **`GunkDongleSuite_EUEpsilon.exe`** (European `Epsilon`/`Gamma` + **Open Call for Testers**), and Android/iOS BLE 5.0 roadmap |
+| **[`[EXPERIMENTAL] The Overly Uncomplicated-Complicated Saab 9-3NG Remote Starter Guide (SINGLE WIRE RELAY-TO-RELAY UEC MOD)`](docs/UEC_R5_REMOTE_START_WIRING_GUIDE.md)** | `[EXPERIMENTAL]` · Default `OFF` · `2003–2006` `9440` Automatic only · Zero cabin / untouched stock `ISM`: underhood `UEC` `Fuse 24` + `Relay R5` + `15 A, >= 45 V Schottky, e.g. 15SQ045 / MBR1545` (`-> R11 Pin 86`), stock-fob `5x LOCK` / `4th-Btn Hold`, `750 ms` watchdog, `32-min` hard ceiling & zero-stall key takeover |
 
 ---
 

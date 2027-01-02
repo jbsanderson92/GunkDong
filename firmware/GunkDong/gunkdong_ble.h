@@ -41,10 +41,13 @@ void     gunkdong_ble_cobs_try_auth(uint32_t host_bind_id, bool from_usb = false
 void     gunkdong_ble_cobs_try_suite_auth(uint32_t host_bind_id, uint32_t suite_magic, bool from_usb = false);
 void     gunkdong_ble_on_boot_button_tap();    // < 400 ms GPIO9 tap: 60s pairing window + wake BLE
 void     gunkdong_ble_force_disconnect();      // Immediate BLE disconnect & adv stop on USB takeover
+uint16_t gunkdong_ble_get_peer_mtu();          // Negotiated ATT MTU of active BLE peer (23 if none)
 
 int      gunkdong_ble_cobs_available();
 int      gunkdong_ble_cobs_read();
 void     gunkdong_ble_cobs_write(const uint8_t *data, size_t len);
+uint32_t gunkdong_ble_get_cobs_notif_count();
+void     gunkdong_ble_reset_cobs_notif_count();
 
 int      gunkdong_ble_elm_available();
 int      gunkdong_ble_elm_read();

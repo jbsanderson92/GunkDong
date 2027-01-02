@@ -77,8 +77,19 @@ uint32_t gunkdong_twai_get_bitrate(uint8_t bus);
 uint8_t  gunkdong_twai_get_error_flags(uint8_t bus);
 uint32_t gunkdong_twai_get_rx_missed(uint8_t bus);
 uint32_t gunkdong_twai_get_err_isr_count();
+uint32_t gunkdong_twai_get_rx_count(uint8_t bus);
+uint32_t gunkdong_twai_get_tx_count(uint8_t bus);
+void     gunkdong_twai_note_synthetic_rx(uint8_t bus);
+void     gunkdong_twai_reset_bus_counters();
 void     gunkdong_twai_note_can_vbat_mv(uint16_t mv);
 uint16_t gunkdong_peek_vbat_mv();
+uint16_t gunkdong_get_cached_vbat_mv(bool *out_adc_populated = nullptr);
+
+using GdTwaiHilVirtualTxHook = void (*)(uint8_t bus, uint32_t id, bool extd, bool rtr,
+                                        const uint8_t *data, uint8_t dlc);
+void     gunkdong_twai_set_hil_storm_mode(bool active, GdTwaiHilVirtualTxHook tx_hook = nullptr);
+bool     gunkdong_twai_is_hil_storm_mode();
+void     gunkdong_twai_hil_inject_rx(const GunkCanMsg &msg);
 
 void      gunkdong_swcan_set_mode(SwcanMode mode, bool auto_reconfig_bitrate = true);
 SwcanMode gunkdong_swcan_get_mode();

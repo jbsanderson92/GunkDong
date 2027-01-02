@@ -22,6 +22,8 @@ bool             s_session_open    = false;
 
 bool             s_k1_present      = false;
 bool             s_k2_present      = false;
+volatile uint32_t s_kline_rx_cnt   = 0UL;
+volatile uint32_t s_kline_tx_cnt   = 0UL;
 
 // Non-blocking P1_MAX inter-byte RX frame accumulator (for J2534 async RX streaming & KW82 early frames)
 uint8_t          s_acc_buf[300];
@@ -712,6 +714,9 @@ KlineStatus gunkdong_kline_tx_bytes_checked(const uint8_t *data, size_t len, siz
       precision_wait_us(s_cfg.p4_min_us);
     }
   }
+  if (sent > 0U) {
+    __atomic_fetch_add(&s_kline_tx_cnt, 1UL, __ATOMIC_RELAXED);
+  }
   if (out_sent) *out_sent = sent;
   return KLINE_OK;
 }
@@ -747,6 +752,7 @@ size_t gunkdong_kline_rx_read(uint8_t *out_buf, size_t max_len,
       out_buf[count++] = (uint8_t)Serial1.read();
     }
     if (count > 0) {
+      __atomic_fetch_add(&s_kline_rx_cnt, 1UL, __ATOMIC_RELAXED);
       gunkdong_led_pulse_rx();
     }
     return count;
@@ -760,6 +766,7 @@ size_t gunkdong_kline_rx_read(uint8_t *out_buf, size_t max_len,
     out_buf[count++] = b;
   }
   if (count > 0) {
+    __atomic_fetch_add(&s_kline_rx_cnt, 1UL, __ATOMIC_RELAXED);
     s_last_rx_end_ms = millis();
   }
   return count;
@@ -797,6 +804,7 @@ size_t gunkdong_kline_poll_frame(uint8_t *out_buf, size_t max_len, uint32_t *out
       s_acc_len = 0U;
     }
     s_last_rx_end_ms = millis();
+    __atomic_fetch_add(&s_kline_rx_cnt, 1UL, __ATOMIC_RELAXED);
     gunkdong_led_pulse_rx();
     return n;
   }
@@ -808,4 +816,17 @@ int gunkdong_kline_available() {
     return (int)s_acc_len;
   }
   return (int)s_acc_len + Serial1.available();
+}
+
+uint32_t gunkdong_kline_get_rx_count() {
+  return __atomic_load_n(&s_kline_rx_cnt, __ATOMIC_RELAXED);
+}
+
+uint32_t gunkdong_kline_get_tx_count() {
+  return __atomic_load_n(&s_kline_tx_cnt, __ATOMIC_RELAXED);
+}
+
+void gunkdong_kline_reset_counters() {
+  __atomic_store_n(&s_kline_rx_cnt, 0UL, __ATOMIC_RELAXED);
+  __atomic_store_n(&s_kline_tx_cnt, 0UL, __ATOMIC_RELAXED);
 }

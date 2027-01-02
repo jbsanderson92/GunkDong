@@ -121,6 +121,7 @@ uint32_t           s_last_idle_vbat_ms      = 0U;
 uint16_t           s_cached_idle_vbat_mv    = 0U;
 uint8_t            s_own_addr_type          = 0U;
 char               s_own_addr_str[20]       = "00:00:00:00:00:00";
+volatile uint32_t  s_cobs_notif_cnt         = 0UL;
 
 esp_pm_lock_handle_t s_pm_no_ls_lock        = nullptr;
 esp_pm_lock_handle_t s_pm_cpu_lock          = nullptr;
@@ -507,6 +508,7 @@ void on_peer_connected(uint16_t handle) {
   s_chr_elm_notify_active = s_chr_elm_fff1;
   portEXIT_CRITICAL(&s_state_mux);
   gunkdong_cobs_clear_ble_rx();
+  gunkdong_cobs_disable_raw_stream();
   clear_elm_tx_ring();
   refresh_caps_json();
 }
@@ -543,6 +545,7 @@ void on_peer_disconnected() {
   portEXIT_CRITICAL(&s_state_mux);
 
   gunkdong_cobs_clear_ble_rx();
+  gunkdong_cobs_disable_raw_stream();
   gunkdong_fw_ota_on_link_drop((uint8_t)GD_COBS_SINK_BLE);
   clear_elm_tx_ring();
   if (was_cobs_up) {
@@ -1013,15 +1016,7 @@ void notify_cobs_chunked(const uint8_t *data, size_t len) {
     return;
   }
 
-  uint16_t mtu = s_peer_mtu;
-  if (mtu <= 23U && s_server != nullptr) {
-    const uint16_t sm = s_server->getPeerMTU(h);
-    if (sm > 23U) {
-      s_peer_mtu = sm;
-      mtu        = sm;
-    }
-  }
-
+  const uint16_t mtu = gunkdong_ble_get_peer_mtu();
   uint16_t max_chunk = (mtu > 23U) ? (uint16_t)(mtu - 3U) : 20U;
   if (max_chunk > 508U) max_chunk = 508U;
 
@@ -1030,6 +1025,7 @@ void notify_cobs_chunked(const uint8_t *data, size_t len) {
     const size_t n = ((len - off) > max_chunk) ? max_chunk : (len - off);
     s_chr_cobs_tx->setValue(data + off, n);
     s_chr_cobs_tx->notify();
+    __atomic_fetch_add(&s_cobs_notif_cnt, 1UL, __ATOMIC_RELAXED);
     off += n;
     if (off < len) {
       delay(4);
@@ -1262,6 +1258,22 @@ int8_t gunkdong_ble_get_rssi() {
   return is_link_connected() ? s_last_rssi : 0;
 }
 
+uint16_t gunkdong_ble_get_peer_mtu() {
+  const uint16_t h = s_active_conn_handle;
+  if (h == NO_CONN || !is_link_connected()) {
+    return 23U;
+  }
+  uint16_t mtu = s_peer_mtu;
+  if (s_server != nullptr) {
+    const uint16_t sm = s_server->getPeerMTU(h);
+    if (sm > mtu) {
+      s_peer_mtu = sm;
+      mtu        = sm;
+    }
+  }
+  return (mtu >= 23U) ? mtu : 23U;
+}
+
 uint32_t gunkdong_ble_get_bound_host_id() {
   return s_bound_host_id;
 }
@@ -1324,6 +1336,14 @@ void gunkdong_ble_cobs_try_suite_auth(uint32_t host_bind_id, uint32_t suite_magi
 void gunkdong_ble_force_disconnect() {
   s_usb_cobs_open = true;
   s_rearm_adv_at_ms = 0U;
+  portENTER_CRITICAL(&s_state_mux);
+  s_cobs_head = 0U;
+  s_cobs_tail = 0U;
+  s_elm_head  = 0U;
+  s_elm_tail  = 0U;
+  portEXIT_CRITICAL(&s_state_mux);
+  gunkdong_cobs_clear_ble_rx();
+  gunkdong_cobs_disable_raw_stream();
   stop_advertising_if_needed();
   if (!s_stack_started) {
     return;
@@ -1367,6 +1387,9 @@ void gunkdong_ble_on_boot_button_tap() {
 }
 
 int gunkdong_ble_cobs_available() {
+  if (s_usb_cobs_open) {
+    return 0;
+  }
   if (s_cobs_head >= s_cobs_tail) {
     return (int)(s_cobs_head - s_cobs_tail);
   }
@@ -1374,7 +1397,7 @@ int gunkdong_ble_cobs_available() {
 }
 
 int gunkdong_ble_cobs_read() {
-  if (s_cobs_tail == s_cobs_head) return -1;
+  if (s_usb_cobs_open || s_cobs_tail == s_cobs_head) return -1;
   const uint8_t b = s_cobs_ring[s_cobs_tail];
   s_cobs_tail = (uint16_t)((s_cobs_tail + 1U) % COBS_RX_RING_SIZE);
   return (int)b;
@@ -1383,6 +1406,14 @@ int gunkdong_ble_cobs_read() {
 void gunkdong_ble_cobs_write(const uint8_t *data, size_t len) {
   notify_cobs_chunked(data, len);
   gunkdong_led_pulse_ble();
+}
+
+uint32_t gunkdong_ble_get_cobs_notif_count() {
+  return __atomic_load_n(&s_cobs_notif_cnt, __ATOMIC_RELAXED);
+}
+
+void gunkdong_ble_reset_cobs_notif_count() {
+  __atomic_store_n(&s_cobs_notif_cnt, 0UL, __ATOMIC_RELAXED);
 }
 
 int gunkdong_ble_elm_available() {
@@ -1450,10 +1481,16 @@ void gunkdong_ble_service(bool bus_awake, bool usb_host_active) {
       stop_advertising_if_needed();
       portENTER_CRITICAL(&s_state_mux);
       s_rearm_adv_at_ms = 0U;
+      s_cobs_head = 0U;
+      s_cobs_tail = 0U;
+      s_elm_head  = 0U;
+      s_elm_tail  = 0U;
       if (s_active_conn_handle != NO_CONN) {
         s_pending_disc_handle = s_active_conn_handle;
       }
       portEXIT_CRITICAL(&s_state_mux);
+      gunkdong_cobs_clear_ble_rx();
+      gunkdong_cobs_disable_raw_stream();
     } else {
       s_adv_launched    = false;
       s_rearm_adv_at_ms = nonzero_ms(now_ms + ADV_DISC_SETTLE_MS);

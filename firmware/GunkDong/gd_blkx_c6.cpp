@@ -4,6 +4,7 @@
  */
 #include "gd_blkx_c6.h"
 #include "gunkdong_led.h"
+#include "gunkdong_proto_cobs.h"
 #include "gunkdong_stage_partition.h"
 #include "gunkdong_twai.h"
 #include "gunkdong_vehicle.h"
@@ -2399,6 +2400,9 @@ bool gdBlkxC6OnHostFrame(uint8_t cmd, uint8_t seq, const uint8_t* payload, uint1
 
   s_lastHostRxMs = nowMs();
   s_linkDownEdge = false;
+  if (cmd == GD_CMD_BLKX_JOB_BEGIN || cmd == GD_CMD_BLKX_JOB_EXEC || cmd == GD_CMD_BLKX_STRM_OPEN) {
+    gunkdong_cobs_disable_raw_stream();
+  }
   if (cmd == GD_CMD_BLKX_HOST_ALIVE) return true;
 
   if (len > kHostCmdMaxLen) return true;

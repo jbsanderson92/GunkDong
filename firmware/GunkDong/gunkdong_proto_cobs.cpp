@@ -64,10 +64,79 @@ void pump_usb_tx_q_locked() {
 bool       s_stream_raw[CAN_BUS_COUNT] = {false, false};
 bool       s_bench_override = false;
 
+// BLE Raw CAN Whitelist, Coalescing Staging Table & Hard <= 20 notif/s Token Bucket
+uint8_t          s_raw_filter_flags         = 0U;
+uint8_t          s_raw_filter_count         = 0U;
+uint16_t         s_raw_filter_ids[GD_RAW_FILTER_MAX_IDS] = {};
+uint32_t         s_ble_raw_min_interval_us  = 62500UL; // 16.0 Hz default (+ 4 Hz PIK = <= 20 BLE notif/s)
+uint32_t         s_last_ble_raw_flush_us    = 0UL;
+GunkRawCanFrame  s_ble_raw_batch[GD_RAW_BATCH_MAX_FRAMES];
+uint8_t          s_ble_raw_batch_len        = 0U;
+bool             s_ble_raw_has_diag         = false;
+volatile uint32_t s_raw_drops_total         = 0UL;
+uint32_t         s_raw_drops_since_flush    = 0UL;
+uint8_t          s_ble_batch_tx_buf[sizeof(GunkRawCanBatchHdr) + sizeof(GunkRawCanFrame) * GD_RAW_BATCH_MAX_FRAMES];
+
+// 4 Hz (250 ms) Compact P/I/K + VBAT Heartbeat Tracker (24 B wire frame = < 100 B/s)
+uint32_t         s_last_pik_hb_ms           = 0UL;
+uint32_t         s_last_pik_prx             = 0UL;
+uint32_t         s_last_pik_irx             = 0UL;
+uint32_t         s_last_pik_ptx             = 0UL;
+uint32_t         s_last_pik_itx             = 0UL;
+uint32_t         s_last_pik_krx             = 0UL;
+uint32_t         s_last_pik_ktx             = 0UL;
+uint32_t         s_pbus_alive_ms            = 0UL;
+uint32_t         s_ibus_alive_ms            = 0UL;
+
+bool is_diag_reply_can_id(uint32_t id, bool extd) {
+  if (extd) return false;
+  return (id >= 0x540U && id <= 0x5FFU) ||
+         (id >= 0x640U && id <= 0x65FU) ||
+         (id >= 0x7E0U && id <= 0x7EFU);
+}
+
+bool ble_raw_whitelist_admits(const GunkCanMsg &msg) {
+  if (msg.extd) {
+    return false;
+  }
+  const uint16_t id11 = (uint16_t)(msg.id & 0x7FFU);
+  if ((s_raw_filter_flags & GD_RAW_FLT_USE_EXPLICIT) != 0U) {
+    for (uint8_t i = 0U; i < s_raw_filter_count; ++i) {
+      if (s_raw_filter_ids[i] == id11) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (is_diag_reply_can_id(msg.id, false)) {
+    return true;
+  }
+  // Default 12-ID Saab 9-3 / 9440 core live-diag gauge whitelist over BLE
+  switch (id11) {
+    case 0x060U: case 0x110U: case 0x120U: case 0x170U:
+    case 0x1A0U: case 0x280U: case 0x290U: case 0x300U:
+    case 0x320U: case 0x370U: case 0x380U: case 0x460U:
+      return true;
+    default:
+      return false;
+  }
+}
+
+uint8_t ble_raw_max_batch_frames() {
+  const uint16_t mtu = gunkdong_ble_get_peer_mtu();
+  uint16_t att = (mtu > 23U) ? (uint16_t)(mtu - 3U) : 20U;
+  if (att > 508U) att = 508U;
+  // Wire size: 8 (GunkCobsHdr) + 2 (GunkRawCanBatchHdr) + 20*N + 2 (CRC16) + 3 (max COBS) + 1 (0x00) = 16 + 20*N
+  uint8_t cap = (att > 36U) ? (uint8_t)((att - 16U) / sizeof(GunkRawCanFrame)) : 1U;
+  if (cap == 0U) cap = 1U;
+  if (cap > GD_RAW_BATCH_MAX_FRAMES) cap = GD_RAW_BATCH_MAX_FRAMES;
+  return cap;
+}
+
 bool is_obd_car_power_ok() {
   if (s_bench_override) return true;
   bool adc_pop = false;
-  const uint16_t mv = gunkdong_read_vbat_mv(&adc_pop);
+  const uint16_t mv = gunkdong_get_cached_vbat_mv(&adc_pop);
   if (!adc_pop) return true;
   return mv >= 8000U;
 }
@@ -200,7 +269,7 @@ void send_cobs_packet_to(GdCobsSink sink, uint8_t cmd, uint8_t seq,
     }
   } else {
     static constexpr size_t USB_TX_CTRL_RESERVE = 8192U;
-    const bool   is_raw_can_evt = (cmd == GD_EVT_RAW_CAN_RX);
+    const bool   is_raw_can_evt = (cmd == GD_EVT_RAW_CAN_RX || cmd == GD_EVT_RAW_CAN_BATCH);
     const size_t reserve        = is_raw_can_evt ? USB_TX_CTRL_RESERVE : 0U;
     const size_t wire_len       = enc_len + 1U;
     pump_usb_tx_q_locked();
@@ -349,6 +418,9 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
   if (gdBlkxC6OnHostFrame(hdr.cmd, hdr.seq, payload, hdr.payload_len)) {
     return;
   }
+  if (hdr.cmd == GD_CMD_FW_OTA_BEGIN) {
+    gunkdong_cobs_disable_raw_stream();
+  }
   if (gunkdong_fw_ota_handle_cmd(hdr.cmd, hdr.seq, payload, hdr.payload_len,
                                  gunkdong_cobs_send_packet, (uint8_t)s_active_sink)) {
     return;
@@ -446,7 +518,25 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
         send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK);
         break;
       }
+      if (want_en && (req.stream_raw != 0) && s_active_sink == GD_COBS_SINK_BLE) {
+        const uint16_t peer_mtu = gunkdong_ble_get_peer_mtu();
+        if (peer_mtu < 247U) {
+          s_stream_raw[req.bus] = false;
+          if (!s_stream_raw[0] && !s_stream_raw[1]) {
+            s_ble_raw_batch_len     = 0U;
+            s_ble_raw_has_diag      = false;
+            s_raw_drops_since_flush = 0UL;
+          }
+          send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY, peer_mtu);
+          break;
+        }
+      }
       s_stream_raw[req.bus] = want_en && (req.stream_raw != 0);
+      if (!s_stream_raw[0] && !s_stream_raw[1]) {
+        s_ble_raw_batch_len     = 0U;
+        s_ble_raw_has_diag      = false;
+        s_raw_drops_since_flush = 0UL;
+      }
       // Quiet/Listen-Only bus release: drop leftover hwIsotp/$3E keepalive & idle K-Line pin
       if (!want_en || req.listen_only != 0) {
         if (gunkdong_isotp_get_config().enabled && gunkdong_isotp_get_config().bus == req.bus) {
@@ -1341,6 +1431,51 @@ void handle_decoded_command(const GunkCobsHdr &hdr, const uint8_t *payload) {
       break;
     }
 
+    case GD_CMD_RAW_FILTER_CFG: {
+      if (hdr.payload_len < 4U || payload == nullptr) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
+        break;
+      }
+      GunkRawFilterCfgReq req = {};
+      const size_t copy_n = (hdr.payload_len < sizeof(req)) ? hdr.payload_len : sizeof(req);
+      memcpy(&req, payload, copy_n);
+      if (req.flags == 0U) {
+        gunkdong_cobs_disable_raw_stream();
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK, 0U);
+        break;
+      }
+      if (s_active_sink == GD_COBS_SINK_BLE) {
+        const uint16_t peer_mtu = gunkdong_ble_get_peer_mtu();
+        if (peer_mtu < 247U) {
+          gunkdong_cobs_disable_raw_stream();
+          send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY, peer_mtu);
+          break;
+        }
+      }
+      if ((gdBlkxC6OwnsBus(CAN_BUS_PBUS) && (req.flags & GD_RAW_FLT_ENABLE_PBUS) != 0U) ||
+          (gdBlkxC6OwnsBus(CAN_BUS_IBUS) && (req.flags & GD_RAW_FLT_ENABLE_IBUS) != 0U)) {
+        send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BUSY);
+        break;
+      }
+      uint8_t hz = (req.max_notif_hz == 0U) ? 16U : req.max_notif_hz;
+      if (hz > 16U) hz = 16U; // Hard ceiling: <= 16 Hz raw (+ 4 Hz PIK <= 20 BLE notifications/sec)
+      s_ble_raw_min_interval_us = 1000000UL / (uint32_t)hz;
+      if (s_ble_raw_min_interval_us < 62500UL) s_ble_raw_min_interval_us = 62500UL;
+
+      s_raw_filter_flags = req.flags;
+      s_raw_filter_count = (req.id_count <= GD_RAW_FILTER_MAX_IDS) ? req.id_count : GD_RAW_FILTER_MAX_IDS;
+      for (uint8_t i = 0U; i < s_raw_filter_count; ++i) {
+        s_raw_filter_ids[i] = (uint16_t)(req.ids[i] & 0x7FFU);
+      }
+      s_ble_raw_batch_len     = 0U;
+      s_ble_raw_has_diag      = false;
+      s_raw_drops_since_flush = 0UL;
+      s_stream_raw[CAN_BUS_PBUS] = ((req.flags & GD_RAW_FLT_ENABLE_PBUS) != 0U) && is_obd_car_power_ok();
+      s_stream_raw[CAN_BUS_IBUS] = ((req.flags & GD_RAW_FLT_ENABLE_IBUS) != 0U) && is_obd_car_power_ok();
+      send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_OK, hz);
+      break;
+    }
+
     default:
       send_status_rsp(hdr.seq, hdr.cmd, GD_STATUS_ERR_BAD_ARG);
       break;
@@ -1364,8 +1499,8 @@ void gunkdong_cobs_reset() {
   if (s_cobs_tx_mtx != nullptr) { xSemaphoreGive(s_cobs_tx_mtx); }
   s_rx_enc_usb_len = 0;
   s_rx_enc_ble_len = 0;
-  s_stream_raw[0] = false;
-  s_stream_raw[1] = false;
+  s_bench_override = false;
+  gunkdong_cobs_disable_raw_stream();
   s_atz_match = 0;
   s_usb_zero_run = 0;
   s_usb_idle_handoff = false;
@@ -1374,6 +1509,26 @@ void gunkdong_cobs_reset() {
 
 void gunkdong_cobs_clear_ble_rx() {
   s_rx_enc_ble_len = 0U;
+}
+
+void gunkdong_cobs_disable_raw_stream() {
+  s_stream_raw[0]           = false;
+  s_stream_raw[1]           = false;
+  s_raw_filter_flags        = 0U;
+  s_raw_filter_count        = 0U;
+  s_ble_raw_min_interval_us = 62500UL;
+  s_ble_raw_batch_len       = 0U;
+  s_ble_raw_has_diag        = false;
+  s_raw_drops_since_flush   = 0UL;
+}
+
+uint32_t gunkdong_cobs_get_raw_drop_count() {
+  return __atomic_load_n(&s_raw_drops_total, __ATOMIC_RELAXED);
+}
+
+void gunkdong_cobs_reset_raw_drop_count() {
+  __atomic_store_n(&s_raw_drops_total, 0UL, __ATOMIC_RELAXED);
+  s_raw_drops_since_flush = 0UL;
 }
 
 bool gunkdong_cobs_take_idle_handoff(uint8_t *out_replay, size_t *out_len, size_t cap) {
@@ -1514,50 +1669,112 @@ bool gunkdong_cobs_feed_byte(uint8_t b, GdCobsSink sink) {
 }
 
 void gunkdong_cobs_on_can_rx(const GunkCanMsg &msg) {
+  const bool consumed_isotp = gdBlkxC6OwnsBus(msg.bus) ? true : gunkdong_isotp_on_can_rx(msg);
   if (s_active_sink == GD_COBS_SINK_BLE && !gunkdong_ble_cobs_peer_authorized()) {
     return;
   }
-  const bool consumed_isotp = gdBlkxC6OwnsBus(msg.bus) ? true : gunkdong_isotp_on_can_rx(msg);
-  if (msg.bus < CAN_BUS_COUNT && s_stream_raw[msg.bus] && !consumed_isotp) {
-    if (s_active_sink == GD_COBS_SINK_USB) {
-      if (s_usb_tx_used > 0U && s_cobs_tx_mtx != nullptr && xSemaphoreTake(s_cobs_tx_mtx, 0) == pdTRUE) {
-        pump_usb_tx_q_locked();
-        xSemaphoreGive(s_cobs_tx_mtx);
+  if (msg.bus >= CAN_BUS_COUNT || !s_stream_raw[msg.bus] || consumed_isotp) {
+    return;
+  }
+
+  GunkRawCanFrame rf;
+  rf.bus = msg.bus;
+  rf.flags = (uint8_t)((msg.extd ? 0x01U : 0x00U) | (msg.rtr ? 0x02U : 0x00U));
+  rf.dlc = msg.dlc;
+  rf.reserved = 0;
+  rf.can_id = msg.id;
+  rf.timestamp_us = msg.timestamp_us;
+  memcpy(rf.data, msg.data, 8);
+
+  if (s_active_sink == GD_COBS_SINK_BLE) {
+    if (!ble_raw_whitelist_admits(msg)) {
+      __atomic_fetch_add(&s_raw_drops_total, 1UL, __ATOMIC_RELAXED);
+      s_raw_drops_since_flush++;
+      return;
+    }
+    const uint8_t batch_cap = ble_raw_max_batch_frames();
+    if (s_ble_raw_batch_len > batch_cap) {
+      const uint8_t trimmed = (uint8_t)(s_ble_raw_batch_len - batch_cap);
+      s_ble_raw_batch_len = batch_cap;
+      __atomic_fetch_add(&s_raw_drops_total, (uint32_t)trimmed, __ATOMIC_RELAXED);
+      s_raw_drops_since_flush += trimmed;
+    }
+    const bool is_diag = is_diag_reply_can_id(msg.id, msg.extd);
+    if (is_diag) {
+      if (s_ble_raw_batch_len >= batch_cap) {
+        // Evict oldest non-diagnostic broadcast frame first; if all slots are diag, evict oldest slot 0
+        // so notification rate stays strictly bounded (>= 25 ms spacing) inside gunkdong_cobs_service().
+        int evict_idx = 0;
+        for (uint8_t i = 0U; i < s_ble_raw_batch_len; ++i) {
+          if (!is_diag_reply_can_id(s_ble_raw_batch[i].can_id, (s_ble_raw_batch[i].flags & 0x01U) != 0U)) {
+            evict_idx = (int)i;
+            break;
+          }
+        }
+        for (uint8_t j = (uint8_t)evict_idx; j + 1U < s_ble_raw_batch_len; ++j) {
+          s_ble_raw_batch[j] = s_ble_raw_batch[j + 1U];
+        }
+        s_ble_raw_batch[s_ble_raw_batch_len - 1U] = rf;
+        __atomic_fetch_add(&s_raw_drops_total, 1UL, __ATOMIC_RELAXED);
+        s_raw_drops_since_flush++;
+      } else {
+        s_ble_raw_batch[s_ble_raw_batch_len++] = rf;
       }
-      const bool tier2_diag =
-          (!msg.extd) &&
-          (msg.id == 0x060U || msg.id == 0x090U ||
-           (msg.id >= 0x100U && msg.id <= 0x102U) ||
-           (msg.id >= 0x140U && msg.id <= 0x16FU) ||
-           (msg.id >= 0x200U && msg.id <= 0x27FU) ||
-           msg.id == 0x380U ||
-           msg.id == 0x480U || msg.id == 0x488U ||
-           (msg.id >= 0x540U && msg.id <= 0x55FU) ||
-           (msg.id >= 0x5E0U && msg.id <= 0x5FFU) ||
-           (msg.id >= 0x640U && msg.id <= 0x65FU) ||
-           (msg.id >= 0x7D0U && msg.id <= 0x7FFU));
-      const size_t min_free = tier2_diag ? 6144U : 10240U;
-      if ((USB_TX_Q_CAP - s_usb_tx_used) < min_free) {
+      s_ble_raw_has_diag = true;
+      gunkdong_led_pulse_rx();
+      return;
+    }
+
+    // Coalesce broadcast gauge frame in-place (keep latest frame per bus + CAN ID)
+    for (uint8_t i = 0U; i < s_ble_raw_batch_len; ++i) {
+      if (s_ble_raw_batch[i].bus == rf.bus &&
+          s_ble_raw_batch[i].can_id == rf.can_id &&
+          s_ble_raw_batch[i].flags == rf.flags &&
+          !is_diag_reply_can_id(s_ble_raw_batch[i].can_id, (s_ble_raw_batch[i].flags & 0x01U) != 0U)) {
+        s_ble_raw_batch[i] = rf;
+        __atomic_fetch_add(&s_raw_drops_total, 1UL, __ATOMIC_RELAXED);
+        s_raw_drops_since_flush++;
         return;
       }
     }
-    GunkRawCanFrame rf;
-    rf.bus = msg.bus;
-    rf.flags = (uint8_t)((msg.extd ? 0x01U : 0x00U) | (msg.rtr ? 0x02U : 0x00U));
-    rf.dlc = msg.dlc;
-    rf.reserved = 0;
-    rf.can_id = msg.id;
-    rf.timestamp_us = msg.timestamp_us;
-    memcpy(rf.data, msg.data, 8);
-    send_cobs_packet(GD_EVT_RAW_CAN_RX, s_evt_seq++, &rf, sizeof(rf));
-    gunkdong_led_pulse_rx();
+    if (s_ble_raw_batch_len < batch_cap) {
+      s_ble_raw_batch[s_ble_raw_batch_len++] = rf;
+      gunkdong_led_pulse_rx();
+    } else {
+      __atomic_fetch_add(&s_raw_drops_total, 1UL, __ATOMIC_RELAXED);
+      s_raw_drops_since_flush++;
+    }
+    return;
   }
+
+  // Wired USB-C COBS raw forwarding
+  if (s_usb_tx_used > 0U && s_cobs_tx_mtx != nullptr && xSemaphoreTake(s_cobs_tx_mtx, 0) == pdTRUE) {
+    pump_usb_tx_q_locked();
+    xSemaphoreGive(s_cobs_tx_mtx);
+  }
+  const bool tier2_diag =
+      (!msg.extd) &&
+      (msg.id == 0x060U || msg.id == 0x090U ||
+       (msg.id >= 0x100U && msg.id <= 0x102U) ||
+       (msg.id >= 0x140U && msg.id <= 0x16FU) ||
+       (msg.id >= 0x200U && msg.id <= 0x27FU) ||
+       msg.id == 0x380U ||
+       msg.id == 0x480U || msg.id == 0x488U ||
+       (msg.id >= 0x540U && msg.id <= 0x55FU) ||
+       (msg.id >= 0x5E0U && msg.id <= 0x5FFU) ||
+       (msg.id >= 0x640U && msg.id <= 0x65FU) ||
+       (msg.id >= 0x7D0U && msg.id <= 0x7FFU));
+  const size_t min_free = tier2_diag ? 6144U : 10240U;
+  if ((USB_TX_Q_CAP - s_usb_tx_used) < min_free) {
+    return;
+  }
+  send_cobs_packet(GD_EVT_RAW_CAN_RX, s_evt_seq++, &rf, sizeof(rf));
+  gunkdong_led_pulse_rx();
 }
 
 void gunkdong_cobs_service() {
   if (!is_obd_car_power_ok() && (s_stream_raw[0] || s_stream_raw[1])) {
-    s_stream_raw[0] = false;
-    s_stream_raw[1] = false;
+    gunkdong_cobs_disable_raw_stream();
     (void)gunkdong_twai_reconfig(CAN_BUS_PBUS, PBUS_DEFAULT_BITRATE, true, false);
     (void)gunkdong_twai_reconfig(CAN_BUS_IBUS, IBUS_NORMAL_BITRATE, true, false);
     gunkdong_swcan_set_mode(SWCAN_MODE_SLEEP, false);
@@ -1618,6 +1835,110 @@ void gunkdong_cobs_service() {
       GunkKlineDataHdr kh = {kpin, 0, 0, (uint16_t)n};
       memcpy(kbuf, &kh, sizeof(kh));
       send_cobs_packet(GD_EVT_KLINE_RX, s_evt_seq++, kbuf, (uint16_t)(sizeof(kh) + n));
+    }
+  }
+
+  // Flush BLE Coalesced Raw CAN Batch (immediate for diagnostic replies, token-bucketed <= 20 notif/s for gauges)
+  if (s_ble_raw_batch_len > 0U) {
+    if (s_active_sink != GD_COBS_SINK_BLE || !gunkdong_ble_is_cobs_connected() ||
+        !gunkdong_ble_cobs_peer_authorized()) {
+      s_ble_raw_batch_len     = 0U;
+      s_ble_raw_has_diag      = false;
+      s_raw_drops_since_flush = 0UL;
+    } else {
+      const uint32_t now_us = (uint32_t)esp_timer_get_time();
+      const uint32_t elapsed_us = (uint32_t)(now_us - s_last_ble_raw_flush_us);
+      if ((s_ble_raw_has_diag && elapsed_us >= 25000UL) ||
+          elapsed_us >= s_ble_raw_min_interval_us) {
+        const uint8_t batch_cap = ble_raw_max_batch_frames();
+        const uint8_t send_cnt = (s_ble_raw_batch_len <= batch_cap) ? s_ble_raw_batch_len : batch_cap;
+        if (s_ble_raw_batch_len > send_cnt) {
+          const uint8_t dropped_over = (uint8_t)(s_ble_raw_batch_len - send_cnt);
+          __atomic_fetch_add(&s_raw_drops_total, (uint32_t)dropped_over, __ATOMIC_RELAXED);
+          s_raw_drops_since_flush += dropped_over;
+        }
+        GunkRawCanBatchHdr bh;
+        bh.count = send_cnt;
+        bh.dropped_since_last = (s_raw_drops_since_flush > 255UL) ? 255U : (uint8_t)s_raw_drops_since_flush;
+        const size_t pay_bytes = (size_t)send_cnt * sizeof(GunkRawCanFrame);
+        memcpy(s_ble_batch_tx_buf, &bh, sizeof(bh));
+        memcpy(&s_ble_batch_tx_buf[sizeof(bh)], s_ble_raw_batch, pay_bytes);
+        send_cobs_packet_to(GD_COBS_SINK_BLE, GD_EVT_RAW_CAN_BATCH, s_evt_seq++,
+                            s_ble_batch_tx_buf, (uint16_t)(sizeof(bh) + pay_bytes));
+        s_ble_raw_batch_len     = 0U;
+        s_ble_raw_has_diag      = false;
+        s_raw_drops_since_flush = 0UL;
+        s_last_ble_raw_flush_us = now_us;
+      }
+    }
+  }
+
+  // Emit 4 Hz (250 ms) Compact P/I/K + s_vbat_cached_mv Heartbeat (12 B payload = 24 B wire = 96 B/s < 100 B/s)
+  const uint32_t now_hb_ms = millis();
+  if ((uint32_t)(now_hb_ms - s_last_pik_hb_ms) >= 250UL && !gunkdong_fw_ota_is_active()) {
+    s_last_pik_hb_ms = now_hb_ms;
+    const bool ble_ready = (s_active_sink == GD_COBS_SINK_BLE) &&
+                           gunkdong_ble_is_cobs_connected() &&
+                           gunkdong_ble_cobs_peer_authorized();
+    const bool usb_ready = (s_active_sink == GD_COBS_SINK_USB) &&
+                           gunkdong_is_usb_host_attached();
+    if (ble_ready || usb_ready) {
+      const uint32_t prx = gunkdong_twai_get_rx_count(CAN_BUS_PBUS);
+      const uint32_t irx = gunkdong_twai_get_rx_count(CAN_BUS_IBUS);
+      const uint32_t ptx = gunkdong_twai_get_tx_count(CAN_BUS_PBUS);
+      const uint32_t itx = gunkdong_twai_get_tx_count(CAN_BUS_IBUS);
+      const uint32_t krx = gunkdong_kline_get_rx_count();
+      const uint32_t ktx = gunkdong_kline_get_tx_count();
+
+      uint8_t act = 0U;
+      if (prx != s_last_pik_prx) {
+        act |= GD_PIK_ACT_PBUS_RX;
+        s_pbus_alive_ms = (now_hb_ms != 0U) ? now_hb_ms : 1U;
+      }
+      if (irx != s_last_pik_irx) {
+        act |= GD_PIK_ACT_IBUS_RX;
+        s_ibus_alive_ms = (now_hb_ms != 0U) ? now_hb_ms : 1U;
+      }
+      if (krx != s_last_pik_krx) { act |= GD_PIK_ACT_KLINE_RX; }
+      if (ptx != s_last_pik_ptx) { act |= GD_PIK_ACT_PBUS_TX; }
+      if (itx != s_last_pik_itx) { act |= GD_PIK_ACT_IBUS_TX; }
+      if (ktx != s_last_pik_ktx) { act |= GD_PIK_ACT_KLINE_TX; }
+      if (s_pbus_alive_ms != 0U && (uint32_t)(now_hb_ms - s_pbus_alive_ms) <= 1250UL) {
+        act |= GD_PIK_ACT_PBUS_ALIVE;
+      }
+      if (s_ibus_alive_ms != 0U && (uint32_t)(now_hb_ms - s_ibus_alive_ms) <= 1250UL) {
+        act |= GD_PIK_ACT_IBUS_ALIVE;
+      }
+
+      s_last_pik_prx = prx;
+      s_last_pik_irx = irx;
+      s_last_pik_ptx = ptx;
+      s_last_pik_itx = itx;
+      s_last_pik_krx = krx;
+      s_last_pik_ktx = ktx;
+
+      uint8_t hbf = gdBlkxC6HbFlags();
+      if (gunkdong_vehicle_is_bus_awake() ||
+          ((act & (GD_PIK_ACT_PBUS_ALIVE | GD_PIK_ACT_IBUS_ALIVE)) != 0U)) {
+        hbf |= GD_HB_FLG_BUS_AWAKE;
+      }
+      if (gunkdong_powerloss_is_recovery_pending())   { hbf |= GD_HB_FLG_RECOVERY_PENDING; }
+      if (gunkdong_powerloss_is_session_held_alive()) { hbf |= GD_HB_FLG_SESSION_HELD_ALIVE; }
+      if (gunkdong_powerloss_is_armed())              { hbf |= GD_HB_FLG_JOB_ARMED; }
+      if (gunkdong_ble_is_connected())                { hbf |= GD_HB_FLG_BLE_CONNECTED; }
+
+      GunkPikHeartbeatEvt hb = {};
+      hb.vbat_mv        = gunkdong_get_cached_vbat_mv(nullptr);
+      hb.act_mask       = act;
+      hb.hb_flags       = hbf;
+      hb.pbus_rx_cnt16  = (uint16_t)(prx & 0xFFFFU);
+      hb.ibus_rx_cnt16  = (uint16_t)(irx & 0xFFFFU);
+      hb.pbus_tx_cnt8   = (uint8_t)(ptx & 0xFFU);
+      hb.ibus_tx_cnt8   = (uint8_t)(itx & 0xFFU);
+      hb.kline_cnt8     = (uint8_t)((krx + ktx) & 0xFFU);
+      hb.raw_drops_cnt8 = (uint8_t)(gunkdong_cobs_get_raw_drop_count() & 0xFFU);
+
+      send_cobs_packet(GD_EVT_PIK_HEARTBEAT, s_evt_seq++, &hb, sizeof(hb));
     }
   }
 }

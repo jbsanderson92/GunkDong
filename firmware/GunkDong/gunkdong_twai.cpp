@@ -82,8 +82,13 @@ volatile uint32_t s_twai_err_isr_cnt = 0;
 volatile uint16_t s_can_snoop_vbat_mv = 0;
 volatile uint32_t s_can_snoop_ms      = 0;
 // IRAM-safe cached VBAT in mV updated ONLY in task context (NEVER sample SAR ADC inside ISRs!)
-static volatile uint16_t s_vbat_cached_mv = 0U;
-static uint32_t          s_vbat_cache_ms  = 0U;
+static volatile uint16_t s_vbat_cached_mv   = 0U;
+static volatile bool     s_vbat_adc_pop     = false;
+static uint32_t          s_vbat_cache_ms    = 0U;
+static volatile uint32_t s_can_rx_cnt[CAN_BUS_COUNT] = {0UL, 0UL};
+static volatile uint32_t s_can_tx_cnt[CAN_BUS_COUNT] = {0UL, 0UL};
+static volatile bool     s_hil_storm_mode   = false;
+static GdTwaiHilVirtualTxHook s_hil_tx_hook = nullptr;
 
 // v2.1.0 Persisted Capless GPIO0 VBAT Calibration (Default: 220k / 15k = 15667 milli-ratio, 0 mV offset)
 static constexpr uint32_t kVbatNvsMagic     = 0x47564231UL; // 'GVB1'
@@ -321,6 +326,9 @@ bool IRAM_ATTR on_twai_rx_done_isr(twai_node_handle_t handle,
       ctx->valid_rx_seen = true;
       ctx->rx_pulse_pending = true;
     }
+    if (msg.bus < CAN_BUS_COUNT) {
+      __atomic_fetch_add(&s_can_rx_cnt[msg.bus], 1UL, __ATOMIC_RELAXED);
+    }
     // Deferred gdBlkxC6OnCanRx to task-context gunkdong_twai_rx_pop()
 
     // Passive digital VBAT snoop fallback (OBD Mode $01 PID $42 Control Module Voltage)
@@ -519,7 +527,9 @@ bool gunkdong_twai_init() {
   (void)rtc_gpio_pullup_dis((gpio_num_t)PIN_VBAT_ADC);
   (void)rtc_gpio_pulldown_dis((gpio_num_t)PIN_VBAT_ADC);
   (void)gpio_pulldown_dis((gpio_num_t)PIN_VBAT_ADC);
-  s_vbat_cached_mv = gunkdong_read_vbat_mv(nullptr);
+  bool pop = false;
+  s_vbat_cached_mv = gunkdong_read_vbat_mv(&pop);
+  s_vbat_adc_pop   = pop;
   s_vbat_cache_ms  = millis();
 
   SemaphoreHandle_t prev_mtx[CAN_BUS_COUNT] = {s_bus[0].mtx, s_bus[1].mtx};
@@ -638,6 +648,17 @@ GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr
                     : !gunkdong_is_safe_sdm_raw_can_tx(id, data, dlc))) {
     return GD_TWAI_TX_BAD_ARG;
   }
+  if (s_hil_storm_mode) {
+    // HIL CAN-storm synthetic mode: ZERO external TWAI hardware TX!
+    if (bus < CAN_BUS_COUNT) {
+      __atomic_fetch_add(&s_can_tx_cnt[bus], 1UL, __ATOMIC_RELAXED);
+    }
+    gunkdong_led_pulse_can();
+    if (s_hil_tx_hook != nullptr) {
+      s_hil_tx_hook(bus, id, extd, rtr, data, dlc);
+    }
+    return GD_TWAI_TX_OK;
+  }
   if (!s_host_can_active) { gunkdong_twai_set_host_active(true); }
   BusContext &ctx = s_bus[bus];
   if (ctx.mtx != nullptr) xSemaphoreTake(ctx.mtx, portMAX_DELAY);
@@ -739,6 +760,7 @@ GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr
           if (gunkdong_peek_vbat_mv() >= 8000U) { gunkdong_led_pulse_error(150); }
           return unlock_and_return(GD_TWAI_TX_BUS_OFF);
         }
+        __atomic_fetch_add(&s_can_tx_cnt[bus], 1UL, __ATOMIC_RELAXED);
         gunkdong_led_pulse_can();
         return unlock_and_return(GD_TWAI_TX_OK);
       }
@@ -769,6 +791,7 @@ GdTwaiTxStatus gunkdong_twai_tx_ex(uint8_t bus, uint32_t id, bool extd, bool rtr
   }
 
   if (slot->done && slot->tx_ok && !ctx.bus_off_latched) {
+    __atomic_fetch_add(&s_can_tx_cnt[bus], 1UL, __ATOMIC_RELAXED);
     gunkdong_led_pulse_can();
     return unlock_and_return(GD_TWAI_TX_OK);
   }
@@ -834,8 +857,10 @@ void gunkdong_twai_rx_clear(uint8_t bus) {
 void gunkdong_twai_service() {
   const uint32_t now_ms = millis();
   if (s_host_can_active && (s_vbat_cache_ms == 0U || (uint32_t)(now_ms - s_vbat_cache_ms) >= 500UL)) {
+    bool pop = false;
     s_vbat_cache_ms  = (now_ms != 0U) ? now_ms : 1U;
-    s_vbat_cached_mv = gunkdong_read_vbat_mv(nullptr);
+    s_vbat_cached_mv = gunkdong_read_vbat_mv(&pop);
+    s_vbat_adc_pop   = pop;
   }
   for (uint8_t b = 0; b < CAN_BUS_COUNT; ++b) {
     BusContext &ctx = s_bus[b];
@@ -957,6 +982,10 @@ SwcanMode gunkdong_swcan_get_mode() {
 }
 
 bool gunkdong_swcan_hvwu_pulse(uint32_t wake_id, uint16_t pulse_ms, uint16_t settle_ms) {
+  if (s_hil_storm_mode) {
+    // HIL CAN-storm synthetic mode: ZERO external TWAI / HVWU hardware TX!
+    return true;
+  }
   if (!s_host_can_active) { gunkdong_twai_set_host_active(true); }
   if (wake_id == 0) wake_id = 0x100U;
   if (pulse_ms == 0) pulse_ms = 5U;
@@ -1002,6 +1031,13 @@ uint16_t gunkdong_read_vbat_adc_only_mv(uint16_t *out_raw_adc_mv) {
 }
 
 uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
+  if (s_hil_storm_mode) {
+    if (out_adc_populated != nullptr) *out_adc_populated = true;
+    s_vbat_cached_mv = 12600U;
+    s_vbat_adc_pop   = true;
+    s_vbat_cache_ms  = millis();
+    return 12600U;
+  }
   uint16_t raw_adc_mv = 0U;
   const uint16_t phys_mv = gunkdong_read_vbat_adc_only_mv(&raw_adc_mv);
   if (raw_adc_mv >= VBAT_ADC_MIN_VALID_MV && phys_mv > 0U) {
@@ -1009,6 +1045,7 @@ uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
       *out_adc_populated = true;
     }
     s_vbat_cached_mv = phys_mv;
+    s_vbat_adc_pop   = true;
     s_vbat_cache_ms  = millis();
     return phys_mv;
   }
@@ -1016,6 +1053,7 @@ uint16_t gunkdong_read_vbat_mv(bool *out_adc_populated) {
   if (out_adc_populated != nullptr) {
     *out_adc_populated = false;
   }
+  s_vbat_adc_pop = false;
 
   // Graceful fallback ONLY to fresh (<= 1500 ms) live CAN battery telemetry; otherwise 0 mV
   if (s_can_snoop_vbat_mv != 0U && s_can_snoop_ms != 0U &&
@@ -1060,6 +1098,68 @@ uint32_t gunkdong_twai_get_err_isr_count() {
 
 uint16_t gunkdong_peek_vbat_mv() {
   return gunkdong_read_vbat_mv(nullptr);
+}
+
+uint16_t gunkdong_get_cached_vbat_mv(bool *out_adc_populated) {
+  if (s_hil_storm_mode) {
+    if (out_adc_populated != nullptr) *out_adc_populated = true;
+    return 12600U;
+  }
+  if (out_adc_populated != nullptr) {
+    *out_adc_populated = s_vbat_adc_pop;
+  }
+  return s_vbat_cached_mv;
+}
+
+uint32_t gunkdong_twai_get_rx_count(uint8_t bus) {
+  return (bus < CAN_BUS_COUNT) ? __atomic_load_n(&s_can_rx_cnt[bus], __ATOMIC_RELAXED) : 0UL;
+}
+
+uint32_t gunkdong_twai_get_tx_count(uint8_t bus) {
+  return (bus < CAN_BUS_COUNT) ? __atomic_load_n(&s_can_tx_cnt[bus], __ATOMIC_RELAXED) : 0UL;
+}
+
+void gunkdong_twai_note_synthetic_rx(uint8_t bus) {
+  if (bus < CAN_BUS_COUNT) {
+    __atomic_fetch_add(&s_can_rx_cnt[bus], 1UL, __ATOMIC_RELAXED);
+  }
+}
+
+void gunkdong_twai_reset_bus_counters() {
+  for (uint8_t b = 0; b < CAN_BUS_COUNT; ++b) {
+    __atomic_store_n(&s_can_rx_cnt[b], 0UL, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_can_tx_cnt[b], 0UL, __ATOMIC_RELAXED);
+  }
+}
+
+void gunkdong_twai_set_hil_storm_mode(bool active, GdTwaiHilVirtualTxHook tx_hook) {
+  s_hil_tx_hook    = active ? tx_hook : nullptr;
+  s_hil_storm_mode = active;
+  if (!active) {
+    bool pop = false;
+    s_vbat_cached_mv = gunkdong_read_vbat_mv(&pop);
+    s_vbat_adc_pop   = pop;
+  } else {
+    s_vbat_cached_mv = 12600U;
+    s_vbat_adc_pop   = true;
+  }
+}
+
+bool gunkdong_twai_is_hil_storm_mode() {
+  return s_hil_storm_mode;
+}
+
+void gunkdong_twai_hil_inject_rx(const GunkCanMsg &msg) {
+  if (msg.bus < CAN_BUS_COUNT) {
+    __atomic_fetch_add(&s_can_rx_cnt[msg.bus], 1UL, __ATOMIC_RELAXED);
+  }
+  portENTER_CRITICAL(&s_ring_mux);
+  const uint16_t next = (uint16_t)((s_rx_head + 1U) % RX_RING_SIZE);
+  if (next != s_rx_tail) {
+    s_rx_ring[s_rx_head] = msg;
+    s_rx_head            = next;
+  }
+  portEXIT_CRITICAL(&s_ring_mux);
 }
 
 void gunkdong_vbat_get_cal(GdVbatCalConfig &out_cal) {

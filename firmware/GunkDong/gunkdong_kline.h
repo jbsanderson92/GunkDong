@@ -111,3 +111,6 @@ size_t      gunkdong_kline_rx_read(uint8_t *out_buf, size_t max_len, uint32_t wa
 size_t      gunkdong_kline_poll_frame(uint8_t *out_buf, size_t max_len, uint32_t *out_start_us = nullptr);
 void        gunkdong_kline_clear_rx();
 int         gunkdong_kline_available();
+uint32_t    gunkdong_kline_get_rx_count();
+uint32_t    gunkdong_kline_get_tx_count();
+void        gunkdong_kline_reset_counters();

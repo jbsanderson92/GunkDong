@@ -163,6 +163,9 @@ enum GunkCobsCmd : uint8_t {
   GD_CMD_FW_OTA_ABORT       = 0x37,
   GD_CMD_FW_OTA_QUERY       = 0x38,
 
+  // v3.0 Silence-by-Default BLE Raw CAN Filter & Rate-Cap Config (Host -> GunkDong)
+  GD_CMD_RAW_FILTER_CFG     = 0x39,
+
   // Synchronous Responses (GunkDong -> Host)
   GD_RSP_PONG               = 0x81,
   GD_RSP_HELLO_INFO         = 0x82,
@@ -185,6 +188,8 @@ enum GunkCobsCmd : uint8_t {
   GD_EVT_ISOTP_RX           = 0xE7,
   GD_EVT_ISOTP_DONE         = 0xE8,
   GD_EVT_KLINE_RX           = 0xEA,
+  GD_EVT_PIK_HEARTBEAT      = 0xEB,
+  GD_EVT_RAW_CAN_BATCH      = 0xEC,
 };
 
 enum GunkStatus : uint8_t {
@@ -792,12 +797,60 @@ struct GdFwOtaRsp {
   char     msg[24];          // Compact status message
 };
 
+// ---- v3.0 Silence-by-Default BLE 4 Hz PIK Heartbeat & Coalesced Raw CAN -----
+static constexpr uint8_t GD_PIK_ACT_PBUS_RX    = (1U << 0);
+static constexpr uint8_t GD_PIK_ACT_IBUS_RX    = (1U << 1);
+static constexpr uint8_t GD_PIK_ACT_KLINE_RX   = (1U << 2);
+static constexpr uint8_t GD_PIK_ACT_PBUS_TX    = (1U << 3);
+static constexpr uint8_t GD_PIK_ACT_IBUS_TX    = (1U << 4);
+static constexpr uint8_t GD_PIK_ACT_KLINE_TX   = (1U << 5);
+static constexpr uint8_t GD_PIK_ACT_PBUS_ALIVE = (1U << 6);
+static constexpr uint8_t GD_PIK_ACT_IBUS_ALIVE = (1U << 7);
+
+// 12-byte payload -> 24-byte total COBS wire packet -> 96 B/s (< 100 B/s) at 4 Hz!
+struct GunkPikHeartbeatEvt {
+  uint16_t vbat_mv;          // Cached s_vbat_cached_mv
+  uint8_t  act_mask;         // GD_PIK_ACT_* activity & bus-alive bits
+  uint8_t  hb_flags;         // GD_HB_FLG_* summary
+  uint16_t pbus_rx_cnt16;    // Wrapping P-Bus RX frame counter
+  uint16_t ibus_rx_cnt16;    // Wrapping I-Bus RX frame counter
+  uint8_t  pbus_tx_cnt8;     // Wrapping P-Bus TX frame counter
+  uint8_t  ibus_tx_cnt8;     // Wrapping I-Bus TX frame counter
+  uint8_t  kline_cnt8;       // Wrapping K-Line RX+TX counter
+  uint8_t  raw_drops_cnt8;   // Wrapping BLE raw-stream dropped frame counter
+};
+
+static constexpr uint8_t GD_RAW_FILTER_MAX_IDS   = 24U;
+static constexpr uint8_t GD_RAW_BATCH_MAX_FRAMES = 22U; // 2 + 22*20 = 442 B (< 508 B BLE MTU)
+
+static constexpr uint8_t GD_RAW_FLT_ENABLE_PBUS  = (1U << 0);
+static constexpr uint8_t GD_RAW_FLT_ENABLE_IBUS  = (1U << 1);
+static constexpr uint8_t GD_RAW_FLT_ALLOW_DIAG   = (1U << 2); // Always pass 0x540..0x5FF, 0x640..0x65F, 0x7E8..0x7EF
+static constexpr uint8_t GD_RAW_FLT_USE_EXPLICIT = (1U << 3); // Match ids[0..id_count-1] strictly
+
+struct GunkRawFilterCfgReq {
+  uint8_t  flags;                         // 0 = silence all raw streaming (stream_raw = 0)
+  uint8_t  max_notif_hz;                  // BLE token-bucket cap (1..20 Hz; 0 -> default 16 Hz)
+  uint8_t  id_count;                      // 0..GD_RAW_FILTER_MAX_IDS
+  uint8_t  reserved;
+  uint16_t ids[GD_RAW_FILTER_MAX_IDS];    // Whitelisted 11-bit CAN IDs
+};
+
+struct GunkRawCanBatchHdr {
+  uint8_t  count;                         // 1..GD_RAW_BATCH_MAX_FRAMES
+  uint8_t  dropped_since_last;            // Clamped 0..255 dropped excess broadcast frames
+  // Followed immediately by GunkRawCanFrame frames[count]
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(GdFwOtaBeginReq) == 44, "GdFwOtaBeginReq must be 44 bytes");
 static_assert(sizeof(GdFwOtaDataHdr) == 12, "GdFwOtaDataHdr must be 12 bytes");
 static_assert(sizeof(GdFwOtaCommitReq) == 40, "GdFwOtaCommitReq must be 40 bytes");
 static_assert(sizeof(GdFwOtaRsp) == 48, "GdFwOtaRsp must be 48 bytes");
+static_assert(sizeof(GunkPikHeartbeatEvt) == 12, "GunkPikHeartbeatEvt must be 12 bytes (24 B wire)");
+static_assert(sizeof(GunkRawFilterCfgReq) == 52, "GunkRawFilterCfgReq must be 52 bytes");
+static_assert(sizeof(GunkRawCanBatchHdr) == 2, "GunkRawCanBatchHdr must be 2 bytes");
 
 // Clean-room CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF)
 inline uint16_t gunkdong_crc16_ccitt(const uint8_t *data, uint32_t len) {
